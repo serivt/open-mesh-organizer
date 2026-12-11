@@ -21,8 +21,8 @@ v1: thumbnail gallery of chosen folders, fast 3D viewer (rotate, zoom, size in m
 tags and search. Out of scope: slicing, mesh editing, print data, other formats
 (OBJ, STEP, .lys, .chitubox).
 
-Milestones: 1) scan + grid + thumbnails (done), 2) 3D viewer with dimensions (done),
-3) tags and search.
+Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
+3) tags and search. All three are done; v1 polish and packaging come next.
 
 ## Stack and layout
 
@@ -55,6 +55,10 @@ Milestones: 1) scan + grid + thumbnails (done), 2) 3D viewer with dimensions (do
 - Files are read with `fs::read`, not mmap: a file truncated while mapped would crash
   the app with SIGBUS. Binary STL is rendered straight from the read buffer.
 - A root that cannot be read (unplugged drive) is skipped, never treated as empty.
+- Search uses the FTS5 `search` table (trigram tokenizer, rowid = `files.id`, columns
+  name, dir, tags). Words of 3+ characters go through FTS, shorter ones fall back to
+  `LIKE`. Any change to a file's name, folder or tags must call `index_search`.
+- Tag colors are derived from the tag id in the frontend (`src/lib/tags.ts`), not stored.
 
 ## Commands
 

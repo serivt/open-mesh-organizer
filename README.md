@@ -8,8 +8,8 @@ A lightweight, local organizer and viewer for STL and 3MF files for 3D printing.
 - **Fast.** Thumbnails are rendered on the CPU in parallel, in the background, and
   multi-hundred-megabyte resin models are fine. The grid handles thousands of models.
 
-> Status: early development. Folder scanning, the thumbnail grid and the 3D viewer work.
-> Tags and search are next.
+> Status: early development. Everything planned for v1 works: folder scanning,
+> thumbnail grid, 3D viewer, tags and search.
 
 ## Features
 
@@ -19,6 +19,9 @@ A lightweight, local organizer and viewer for STL and 3MF files for 3D printing.
   OrcaSlicer and their embedded thumbnails.
 - 3D viewer (Space or double-click): rotate, zoom, pan, size in millimetres.
   Large models load with a progress bar.
+- Search by name, folder or tag (`/` or Cmd/Ctrl+F); typing part of a word is enough.
+- Tags: select models (Cmd/Ctrl-click for several) and press `T`. Click tags in the
+  sidebar to filter; several tags narrow the results.
 - Keyboard navigation in the grid with the arrow keys.
 - Tags survive files being moved or renamed outside the app (matched by content hash).
 
