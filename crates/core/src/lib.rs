@@ -1,0 +1,7 @@
+//! Core of Open Mesh Organizer: everything that does not need a window.
+
+pub mod db;
+pub mod mesh;
+pub mod render;
+pub mod scan;
+pub mod thumbs;

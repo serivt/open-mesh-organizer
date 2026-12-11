@@ -1,0 +1,18 @@
+[package]
+name = "omo-core"
+description = "Indexing, mesh parsing and thumbnail rendering for Open Mesh Organizer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+blake3 = "1.8"
+notify-debouncer-full = "0.8"
+png = "0.18"
+quick-xml = "0.42"
+rayon = "1.12"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde.workspace = true
+walkdir = "3.1"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
