@@ -27,6 +27,8 @@ A lightweight, local organizer and viewer for STL, 3MF, OBJ and ChiTuBox project
 - Tags: select models (Cmd/Ctrl-click for several) and press `T`, or use the `#` button
   next to a folder to tag everything in it, subfolders included. Click tags in the
   sidebar to filter; several tags narrow the results.
+- Favorites: press `F`, click the star on a card or right-click a model. Favorites in the
+  sidebar shows them all; it combines with tags, formats and search.
 - Right-click a model to open it, open it in its default app (e.g. your slicer), show it
   in Finder/Explorer, copy its path, edit tags, rename it (`F2`) or move it to the trash
   (`Delete`, or Cmd+Backspace on macOS). Right-click a folder to tag everything in it,
@@ -34,6 +36,7 @@ A lightweight, local organizer and viewer for STL, 3MF, OBJ and ChiTuBox project
 - Filter by format (STL, 3MF, OBJ or CTP) from the sidebar; it combines with folders, tags and
   search.
 - File size on every model and the total size of each folder in the sidebar.
+- Collapse an added folder (the arrow, or double-click it) to hide its subfolders.
 - Sort by name, size or date modified (above the grid); the choice is remembered.
 - Groups for models that belong together, such as the parts of one print: select them
   and press Cmd/Ctrl+G, group a whole folder, or let the app suggest groups from shared

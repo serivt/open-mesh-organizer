@@ -54,8 +54,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
 
 - Rows in `files` are identified by path. A vanished file becomes `status = 3` (missing)
   instead of being deleted; when content with the same hash shows up elsewhere, the
-  old row is reused so its tags survive moves done outside the app. Edits keep the row
-  because the path stays the same.
+  old row is reused so its tags and favorite mark survive moves done outside the app.
+  Edits keep the row because the path stays the same.
 - Only the indexer thread writes during indexing; commands use a separate connection
   (WAL mode).
 - Binary data never goes through JSON: thumbnails (`thumb/{hash}`), meshes
@@ -69,8 +69,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
   `LIKE`. Any change to a file's name, folder or tags must call `index_search`.
 - Tag colors are derived from the tag id in the frontend (`src/lib/tags.ts`), not stored.
 - Groups (`db/groups.rs`, table `model_groups`, `files.group_id`): a model is in at most
-  one group. In `query_models`, folder, format and group narrow what can be shown; text
-  and tags select matches, and a match brings in the rest of its group (within the
+  one group. In `query_models`, folder, format and group narrow what can be shown; text,
+  tags and favorites select matches, and a match brings in the rest of its group (within the
   narrowed set). Each group is placed where its best-placed match sorts, with its other
   parts right after. A group is shown only while two or more parts are on disk; trashed
   parts keep their group, and explicit removals dissolve a group left with one part.
