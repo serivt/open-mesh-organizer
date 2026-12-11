@@ -139,6 +139,8 @@ pub struct FolderNode {
     pub path: String,
     /// Files in this folder and all its subfolders.
     pub count: i64,
+    /// Total size in bytes of those files.
+    pub size: i64,
     pub children: Vec<FolderNode>,
 }
 
@@ -590,11 +592,11 @@ impl Db {
     }
 
     pub fn folder_tree(&self, root_id: i64) -> Result<FolderNode> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT dir, count(*) FROM files WHERE root_id = ?1 AND status != 3 GROUP BY dir")?;
-        let counts: Vec<(String, i64)> = stmt
-            .query_map([root_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        let mut stmt = self.conn.prepare(
+            "SELECT dir, count(*), sum(size) FROM files WHERE root_id = ?1 AND status != 3 GROUP BY dir",
+        )?;
+        let counts: Vec<(String, i64, i64)> = stmt
+            .query_map([root_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_>>()?;
         Ok(build_tree(&counts))
     }
@@ -823,10 +825,12 @@ fn index_search(tx: &Transaction, id: i64) -> Result<()> {
     Ok(())
 }
 
-fn build_tree(counts: &[(String, i64)]) -> FolderNode {
+/// Builds the folder tree from per-folder (dir, file count, bytes) rows.
+fn build_tree(counts: &[(String, i64, i64)]) -> FolderNode {
     #[derive(Default)]
     struct Node {
         own: i64,
+        own_size: i64,
         children: BTreeMap<String, Node>,
     }
     fn finish(name: String, path: String, node: Node) -> FolderNode {
@@ -844,21 +848,24 @@ fn build_tree(counts: &[(String, i64)]) -> FolderNode {
             .collect();
         children.sort_by_key(|c| c.name.to_lowercase());
         let count = node.own + children.iter().map(|c| c.count).sum::<i64>();
+        let size = node.own_size + children.iter().map(|c| c.size).sum::<i64>();
         FolderNode {
             name,
             path,
             count,
+            size,
             children,
         }
     }
 
     let mut root = Node::default();
-    for (dir, n) in counts {
+    for (dir, n, size) in counts {
         let mut node = &mut root;
         for part in dir.split('/').filter(|p| !p.is_empty()) {
             node = node.children.entry(part.to_string()).or_default();
         }
         node.own += n;
+        node.own_size += size;
     }
     finish(String::new(), String::new(), root)
 }
@@ -1111,9 +1118,9 @@ mod tests {
             &root,
             vec![
                 found("top.stl", 1),
-                found("toys/car.stl", 1),
-                found("toys/lego/brick.stl", 1),
-                found("toys2/x.stl", 1),
+                found("toys/car.stl", 20),
+                found("toys/lego/brick.stl", 300),
+                found("toys2/x.stl", 4000),
             ],
         );
         let names = |dir: &str| -> Vec<String> {
@@ -1144,11 +1151,11 @@ mod tests {
         assert_eq!((page.total, page.items.len()), (4, 2));
 
         let tree = db.folder_tree(root.id).unwrap();
-        assert_eq!(tree.count, 4);
+        assert_eq!((tree.count, tree.size), (4, 4321));
         let toys = &tree.children[0];
         assert_eq!(
-            (toys.name.as_str(), toys.path.as_str(), toys.count),
-            ("toys", "toys", 2)
+            (toys.name.as_str(), toys.path.as_str(), toys.count, toys.size),
+            ("toys", "toys", 2, 320)
         );
         assert_eq!(toys.children[0].path, "toys/lego");
         assert_eq!(tree.children[1].name, "toys2");
