@@ -180,27 +180,29 @@ fn delete_group(state: State<AppState>, id: i64) -> CmdResult<()> {
     state.db.lock().map_err(err)?.delete_group(id).map_err(err)
 }
 
-/// Copies the chosen picture into the app's data and makes it the group's guide image.
+/// Copies the chosen pictures into the app's data and adds them to the group's guide
+/// images. Returns their stored names.
 #[tauri::command(async)]
-fn set_group_image(state: State<AppState>, group_id: i64, path: String) -> CmdResult<String> {
-    let name = state.images.import(Path::new(&path))?;
-    state
-        .db
-        .lock()
-        .map_err(err)?
-        .set_group_image(group_id, Some(&name))
-        .map_err(err)?;
+fn add_group_images(state: State<AppState>, group_id: i64, paths: Vec<String>) -> CmdResult<Vec<String>> {
+    let names = paths
+        .iter()
+        .map(|p| state.images.import(Path::new(p)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let added = state.db.lock().map_err(err)?.add_group_images(group_id, &names);
+    // Copies of a failed add would otherwise linger until the next start.
     state.sweep_images()?;
-    Ok(name)
+    added.map_err(err)?;
+    Ok(names)
 }
 
+/// Removes one guide image from a group, or all of them when `name` is absent.
 #[tauri::command(async)]
-fn remove_group_image(state: State<AppState>, group_id: i64) -> CmdResult<()> {
+fn remove_group_image(state: State<AppState>, group_id: i64, name: Option<String>) -> CmdResult<()> {
     state
         .db
         .lock()
         .map_err(err)?
-        .set_group_image(group_id, None)
+        .remove_group_image(group_id, name.as_deref())
         .map_err(err)?;
     state.sweep_images()
 }
@@ -456,7 +458,7 @@ pub fn run() {
             delete_group,
             group_suggestions,
             group_tag_targets,
-            set_group_image,
+            add_group_images,
             remove_group_image
         ])
         .run(tauri::generate_context!())
