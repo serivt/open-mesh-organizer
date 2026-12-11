@@ -2,10 +2,11 @@
   import { untrack } from 'svelte';
   import * as api from '../lib/api';
   import { displayName, formatBytes } from '../lib/format';
-  import { isTrashKey, revealLabel, trashHint, trashName } from '../lib/platform';
+  import { groupColor } from '../lib/groups';
+  import { isTrashKey, modKey, revealLabel, trashHint, trashName } from '../lib/platform';
   import ContextMenu from './ContextMenu.svelte';
   import TagChips from './TagChips.svelte';
-  import type { Filter, Menu, ModelActions, ModelSummary, Tag } from '../lib/types';
+  import type { Filter, GroupInfo, Menu, MenuItem, ModelActions, ModelSummary, Tag } from '../lib/types';
 
   interface Props {
     filter: Filter;
@@ -40,6 +41,10 @@
   /** Selected models by id; more than one with Cmd/Ctrl-click. */
   let marked = $state.raw(new Map<number, ModelSummary>());
   let menu = $state.raw<Menu | null>(null);
+  /** Groups shown in full while groups are collapsed. */
+  let expanded = $state.raw(new Set<number>());
+  /** Group under the mouse; its other parts are highlighted. */
+  let hoverGroup = $state<number | null>(null);
 
   const tagsById = $derived(new Map(tags.map((t) => [t.id, t])));
   const filtering = $derived(filter.text.trim() !== '' || filter.tagIds.length > 0 || filter.formats.length > 0);
@@ -74,6 +79,8 @@
       formats: filter.formats,
       sort: filter.sort,
       descending: filter.descending,
+      collapseGroups: filter.collapseGroups,
+      expanded: [...expanded],
     };
     try {
       const results = await Promise.all(
@@ -111,6 +118,7 @@
     filter.formats.join();
     filter.sort;
     filter.descending;
+    filter.collapseGroups;
     untrack(() => {
       generation++;
       inFlight.clear();
@@ -125,9 +133,11 @@
     });
   });
 
-  // Index changed: refetch what is on screen, keeping the old data meanwhile.
+  // Index changed or a group opened or closed: refetch what is on screen,
+  // keeping the old data meanwhile.
   $effect(() => {
     version;
+    expanded;
     untrack(() => {
       generation++;
       inFlight.clear();
@@ -183,6 +193,24 @@
     if (m) actions.open(m);
   }
 
+  function toggleExpanded(group: GroupInfo) {
+    const next = new Set(expanded);
+    if (next.has(group.id)) next.delete(group.id);
+    else next.add(group.id);
+    expanded = next;
+  }
+
+  /** A collapsed group shows only its first part, standing for all of them. */
+  const isStack = (m: ModelSummary) =>
+    filter.collapseGroups && m.group !== null && m.group.inView > 1 && !expanded.has(m.group.id);
+
+  /** Selects the loaded parts of a group; they are contiguous, so all are usually loaded. */
+  function selectGroup(group: GroupInfo) {
+    const next = new Map<number, ModelSummary>();
+    for (const page of pages.values()) for (const m of page) if (m.group?.id === group.id) next.set(m.id, m);
+    marked = next;
+  }
+
   async function trash(models: ModelSummary[]) {
     if (await actions.trash(models)) marked = new Map();
   }
@@ -197,6 +225,22 @@
     const models = [...marked.values()];
     const one = models.length === 1 ? models[0] : null;
     const count = models.length > 1 ? ` ${models.length} models` : '';
+    // Group entries apply when the selection is within one group.
+    const groups = new Set(models.map((x) => x.group?.id ?? null));
+    const group = groups.size === 1 ? models[0].group : null;
+    const groupItems: MenuItem[] = [
+      { label: models.length > 1 ? 'Group…' : 'Add to group…', hint: `${modKey}G`, run: () => actions.group(models) },
+    ];
+    if (models.some((x) => x.group)) {
+      groupItems.push({ label: 'Remove from group', run: () => actions.removeFromGroup(models) });
+    }
+    if (group) {
+      groupItems.push(
+        { label: `Select all ${group.size} parts`, run: () => selectGroup(group) },
+        { label: `Rename group “${group.name}”…`, run: () => actions.renameGroup(group) },
+        { label: `Ungroup “${group.name}”`, run: () => actions.dissolveGroup(group) },
+      );
+    }
     menu = {
       x: e.clientX,
       y: e.clientY,
@@ -208,6 +252,8 @@
         'separator',
         { label: 'Edit tags…', hint: 'T', run: () => actions.tag(models) },
         { label: 'Rename…', hint: 'F2', disabled: !one, run: () => actions.rename(one!) },
+        'separator',
+        ...groupItems,
         'separator',
         { label: `Move${count} to ${trashName}`, hint: trashHint, danger: true, run: () => trash(models) },
       ],
@@ -226,6 +272,9 @@
     } else if ((e.key === 't' || e.key === 'T') && marked.size > 0 && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       actions.tag([...marked.values()]);
+    } else if ((e.key === 'g' || e.key === 'G') && (e.metaKey || e.ctrlKey) && marked.size > 0) {
+      e.preventDefault();
+      actions.group([...marked.values()]);
     } else if (e.key === 'F2' && marked.size === 1) {
       e.preventDefault();
       actions.rename([...marked.values()][0]);
@@ -264,7 +313,14 @@
             class="card"
             class:selected={marked.has(m.id)}
             class:cursor={selected === index}
+            class:grouped={m.group !== null}
+            class:extra={!m.matched}
+            class:sibling={m.group !== null && m.group.id === hoverGroup}
+            class:stack={isStack(m)}
+            style:--group={m.group ? groupColor(m.group.id) : null}
             title={m.relPath}
+            onmouseenter={() => (hoverGroup = m.group?.id ?? null)}
+            onmouseleave={() => (hoverGroup = null)}
             onclick={(e) => click(e, index, m)}
             ondblclick={() => open(index)}
             oncontextmenu={(e) => contextmenu(e, index, m)}
@@ -278,6 +334,30 @@
                 <span class="pending"></span>
               {/if}
               <span class="format">{m.format.toUpperCase()}</span>
+              {#if m.group}
+                {@const g = m.group}
+                {#if filter.collapseGroups && g.inView > 1}
+                  <!-- In collapsed mode the label opens and closes the group. -->
+                  <span
+                    class="group-label toggle"
+                    role="button"
+                    tabindex="-1"
+                    title={expanded.has(g.id) ? 'Collapse group' : `Show all ${g.inView} parts`}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      toggleExpanded(g);
+                    }}
+                    ondblclick={(e) => e.stopPropagation()}
+                    onkeydown={() => {}}
+                    >{expanded.has(g.id) ? '▾' : '▸'}
+                    {g.name} · {expanded.has(g.id) ? `${g.index}/${g.size}` : `${g.inView} parts`}</span
+                  >
+                {:else}
+                  <span class="group-label" title="Part {g.index} of {g.size} in “{g.name}”"
+                    >{g.name} · {g.index}/{g.size}</span
+                  >
+                {/if}
+              {/if}
               <span
                 class="tag-button"
                 role="button"
@@ -367,6 +447,77 @@
 
   .card.selected.cursor {
     outline: none;
+  }
+
+  /* Group parts: a bar in the group's color along the top edge. */
+  .card.grouped {
+    position: relative;
+  }
+
+  .card.grouped::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    left: 10px;
+    right: 10px;
+    height: 3px;
+    border-radius: 0 0 3px 3px;
+    background: var(--group);
+  }
+
+  .card.sibling:not(.selected) {
+    border-color: var(--group);
+  }
+
+  /* Parts shown only because another part of the group matched. */
+  .card.extra .thumb img {
+    opacity: 0.45;
+  }
+
+  .card.extra .name {
+    color: var(--muted);
+  }
+
+  /* A collapsed group: cards stacked behind the first part. */
+  .card.stack {
+    box-shadow:
+      4px 4px 0 -1px var(--card),
+      4px 4px 0 0 var(--group),
+      8px 8px 0 -1px var(--card),
+      8px 8px 0 0 var(--border);
+  }
+
+  .card.stack.selected {
+    box-shadow:
+      0 0 0 2px var(--accent-soft),
+      4px 4px 0 -1px var(--card),
+      4px 4px 0 0 var(--group),
+      8px 8px 0 -1px var(--card),
+      8px 8px 0 0 var(--border);
+  }
+
+  .group-label {
+    position: absolute;
+    left: 4px;
+    bottom: 4px;
+    max-width: calc(100% - 8px);
+    padding: 1px 5px;
+    border-radius: 3px;
+    font-size: 10px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--group);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .group-label.toggle {
+    cursor: pointer;
+  }
+
+  .group-label.toggle:hover {
+    filter: brightness(1.1);
   }
 
   .tag-button {

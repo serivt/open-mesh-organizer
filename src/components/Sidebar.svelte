@@ -17,12 +17,28 @@
     ontag: (rootId: number, dir: string, name: string) => void;
     onreveal: (rootId: number, dir: string) => void;
     onrescan: (rootId: number) => void;
+    /** Group every model in a folder, subfolders included. */
+    ongroup: (rootId: number, dir: string, name: string) => void;
+    /** Offer groups for models whose names share a stem. */
+    onsuggest: (rootId: number, dir: string, name: string) => void;
     /** Rendered below the folders (the tag list). */
     children?: Snippet;
   }
 
-  let { roots, trees, selection, onselect, onadd, onremove, ontag, onreveal, onrescan, children }: Props =
-    $props();
+  let {
+    roots,
+    trees,
+    selection,
+    onselect,
+    onadd,
+    onremove,
+    ontag,
+    onreveal,
+    onrescan,
+    ongroup,
+    onsuggest,
+    children,
+  }: Props = $props();
 
   let menu = $state.raw<Menu | null>(null);
 
@@ -44,6 +60,13 @@
         disabled: node.count === 0,
         run: () => ontag(rootId, node.path, node.name),
       },
+      {
+        label: `Group all ${node.count} models…`,
+        disabled: node.count < 2,
+        run: () => ongroup(rootId, node.path, node.name),
+      },
+      { label: 'Suggest groups…', disabled: node.count < 2, run: () => onsuggest(rootId, node.path, node.name) },
+      'separator',
       { label: revealLabel, run: () => onreveal(rootId, node.path) },
       { label: 'Rescan', run: () => onrescan(rootId) },
     ];

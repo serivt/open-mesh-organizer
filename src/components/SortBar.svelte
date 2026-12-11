@@ -5,9 +5,12 @@
     sort: SortKey;
     descending: boolean;
     onchange: (sort: SortKey, descending: boolean) => void;
+    /** Show each group as one stacked card. */
+    collapse: boolean;
+    oncollapse: (collapse: boolean) => void;
   }
 
-  let { sort, descending, onchange }: Props = $props();
+  let { sort, descending, onchange, collapse, oncollapse }: Props = $props();
 
   const LABELS: Record<SortKey, string> = { name: 'Name', size: 'Size', modified: 'Date modified' };
   /** Direction picked when switching to a key: A to Z, largest first, newest first. */
@@ -22,6 +25,10 @@
 </script>
 
 <div class="bar">
+  <label class="stack" title="Show each group of parts as one card">
+    <input type="checkbox" checked={collapse} onchange={(e) => oncollapse(e.currentTarget.checked)} />
+    <span>Stack groups</span>
+  </label>
   <label>
     <span>Sort by</span>
     <select
@@ -58,6 +65,11 @@
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+
+  .stack {
+    margin-right: auto;
+    cursor: pointer;
   }
 
   select {

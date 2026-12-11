@@ -2,11 +2,16 @@
   import { onMount } from 'svelte';
   import * as api from './lib/api';
   import { displayName } from './lib/format';
+  import { suggestGroupName } from './lib/groups';
   import { absolutePath, trashName } from './lib/platform';
   import type {
     Filter,
     FolderNode,
     FormatCount,
+    Group,
+    GroupEdit,
+    GroupInfo,
+    GroupSuggestion,
     ModelFormat,
     ModelActions,
     ModelSummary,
@@ -24,6 +29,8 @@
   import TagList from './components/TagList.svelte';
   import TagPicker from './components/TagPicker.svelte';
   import RenameDialog from './components/RenameDialog.svelte';
+  import GroupDialog from './components/GroupDialog.svelte';
+  import SuggestDialog from './components/SuggestDialog.svelte';
 
   let roots = $state.raw<Root[]>([]);
   let trees = $state.raw<Record<number, FolderNode>>({});
@@ -33,6 +40,14 @@
   let viewing = $state.raw<ModelSummary | null>(null);
   let tagging = $state.raw<TagEdit | null>(null);
   let renaming = $state.raw<ModelSummary | null>(null);
+  let grouping = $state.raw<GroupEdit | null>(null);
+  let groups = $state.raw<Group[]>([]);
+  let renamingGroup = $state.raw<GroupInfo | null>(null);
+  let suggesting = $state.raw<{ folder: string; suggestions: GroupSuggestion[] } | null>(null);
+  /** A dialog or the viewer owns the keyboard. */
+  const busy = $derived(
+    [viewing, tagging, renaming, grouping, renamingGroup, suggesting].some((open) => open !== null),
+  );
   let tags = $state.raw<Tag[]>([]);
   let tagFilter = $state.raw<number[]>([]);
   let formats = $state.raw<FormatCount[]>([]);
@@ -42,26 +57,36 @@
   let searchText = $state('');
   let searchBox: HTMLInputElement;
 
-  /** The chosen order is remembered on this machine; storage may be unavailable. */
-  const SORT_KEY = 'omo.sort';
-  let order = $state.raw<{ sort: SortKey; descending: boolean }>(loadOrder());
+  interface ViewOptions {
+    sort: SortKey;
+    descending: boolean;
+    collapseGroups: boolean;
+  }
 
-  function loadOrder(): { sort: SortKey; descending: boolean } {
+  /** Order and stacking are remembered on this machine; storage may be unavailable. */
+  const VIEW_KEY = 'omo.view';
+  let view = $state.raw<ViewOptions>(loadView());
+
+  function loadView(): ViewOptions {
     try {
-      const saved = JSON.parse(localStorage.getItem(SORT_KEY) ?? 'null');
+      const saved = JSON.parse(localStorage.getItem(VIEW_KEY) ?? 'null');
       if (['name', 'size', 'modified'].includes(saved?.sort)) {
-        return { sort: saved.sort, descending: saved.descending === true };
+        return {
+          sort: saved.sort,
+          descending: saved.descending === true,
+          collapseGroups: saved.collapseGroups === true,
+        };
       }
     } catch {
       // Fall through to the default.
     }
-    return { sort: 'name', descending: false };
+    return { sort: 'name', descending: false, collapseGroups: false };
   }
 
-  function setOrder(sort: SortKey, descending: boolean) {
-    order = { sort, descending };
+  function setView(change: Partial<ViewOptions>) {
+    view = { ...view, ...change };
     try {
-      localStorage.setItem(SORT_KEY, JSON.stringify(order));
+      localStorage.setItem(VIEW_KEY, JSON.stringify(view));
     } catch {
       // Not remembered, still applied.
     }
@@ -69,7 +94,7 @@
 
   const filter: Filter = $derived({
     ...selection,
-    ...order,
+    ...view,
     text: searchText,
     tagIds: tagFilter,
     formats: formatFilter,
@@ -153,7 +178,31 @@
   }
 
   function tagModels(models: ModelSummary[]) {
-    tagging = { targets: models, label: models.length === 1 ? displayName(models[0].name) : `${models.length} models` };
+    const label = models.length === 1 ? displayName(models[0].name) : `${models.length} models`;
+    // Offer the rest of any group only some of whose parts are selected.
+    const partial = new Map<number, GroupInfo>();
+    for (const m of models) {
+      const g = m.group;
+      if (g && models.filter((x) => x.group?.id === g.id).length < g.size) partial.set(g.id, g);
+    }
+    const ids = [...partial.keys()];
+    const expand =
+      ids.length === 0
+        ? undefined
+        : {
+            label:
+              ids.length === 1
+                ? `Include all ${partial.get(ids[0])!.size} parts of “${partial.get(ids[0])!.name}”`
+                : `Include all parts of ${ids.length} groups`,
+            run: () =>
+              run(async () => {
+                const parts = await api.groupTagTargets(ids);
+                const targets = new Map<number, { id: number; tagIds: number[] }>();
+                for (const t of [...models, ...parts]) targets.set(t.id, t);
+                tagging = { targets: [...targets.values()], label: `${targets.size} models` };
+              }),
+          };
+    tagging = { targets: models, label, expand };
   }
 
   async function tagFolder(rootId: number, dir: string, name: string) {
@@ -184,6 +233,54 @@
     run(() => api.copyText(paths.join('\n')));
   }
 
+  /** Folder a model is in, for naming a new group. */
+  const folderName = (m: ModelSummary) => m.relPath.split('/').slice(-2, -1)[0] ?? '';
+
+  async function openGroupDialog(edit: GroupEdit) {
+    await run(async () => {
+      groups = await api.listGroups();
+      grouping = edit;
+    });
+  }
+
+  function groupModels(models: ModelSummary[]) {
+    openGroupDialog({
+      fileIds: models.map((m) => m.id),
+      label: models.length === 1 ? displayName(models[0].name) : `${models.length} models`,
+      suggested: suggestGroupName(
+        models.map((m) => m.name),
+        folderName(models[0]),
+      ),
+    });
+  }
+
+  async function groupFolder(rootId: number, dir: string, name: string) {
+    await run(async () => {
+      const targets = await api.folderTagTargets(rootId, dir);
+      if (targets.length < 2) return;
+      await openGroupDialog({
+        fileIds: targets.map((t) => t.id),
+        label: `${targets.length} models in ${name}`,
+        suggested: name,
+      });
+    });
+  }
+
+  async function suggestGroups(rootId: number, dir: string, name: string) {
+    await run(async () => {
+      suggesting = { folder: name, suggestions: await api.groupSuggestions(rootId, dir) };
+    });
+  }
+
+  async function dissolveGroup(group: GroupInfo) {
+    const ok = await api.confirmAction(
+      `Ungroup “${group.name}”?\n\nIts ${group.size} models stay where they are; only the group is removed.`,
+      'Ungroup',
+      'Ungroup',
+    );
+    if (ok) await mutate(() => api.deleteGroup(group.id)).catch(() => {});
+  }
+
   const modelActions: ModelActions = {
     open: (m) => (viewing = m),
     openExternal: (m) => run(() => api.openModel(m.id)),
@@ -192,6 +289,10 @@
     tag: tagModels,
     rename: (m) => (renaming = m),
     trash: trashModels,
+    group: groupModels,
+    removeFromGroup: (models) => mutate(() => api.removeFromGroup(models.map((m) => m.id))).catch(() => {}),
+    renameGroup: (g) => (renamingGroup = g),
+    dissolveGroup,
   };
 
   function toggleFormatFilter(format: ModelFormat) {
@@ -205,7 +306,7 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (viewing || tagging || renaming) return;
+    if (busy) return;
     const inSearch = e.target === searchBox;
     if ((e.key === 'f' && (e.metaKey || e.ctrlKey)) || (e.key === '/' && !inSearch)) {
       e.preventDefault();
@@ -280,6 +381,8 @@
     ontag={tagFolder}
     onreveal={(rootId, dir) => run(() => api.revealFolder(rootId, dir))}
     onrescan={(rootId) => run(() => api.rescanRoot(rootId))}
+    ongroup={groupFolder}
+    onsuggest={suggestGroups}
   >
     <FormatList {formats} active={formatFilter} ontoggle={toggleFormatFilter} />
     <TagList
@@ -299,26 +402,79 @@
         <button onclick={addFolder}>Add folder…</button>
       </div>
     {:else}
-      <SortBar sort={order.sort} descending={order.descending} onchange={setOrder} />
-      <Grid
-        {filter}
-        {tags}
-        {version}
-        active={viewing === null && tagging === null && renaming === null}
-        actions={modelActions}
+      <SortBar
+        sort={view.sort}
+        descending={view.descending}
+        onchange={(sort, descending) => setView({ sort, descending })}
+        collapse={view.collapseGroups}
+        oncollapse={(collapseGroups) => setView({ collapseGroups })}
       />
+      <Grid {filter} {tags} {version} active={!busy} actions={modelActions} />
     {/if}
   </main>
 </div>
 
 {#if tagging}
-  <TagPicker
-    targets={tagging.targets}
-    label={tagging.label}
-    {tags}
-    onchange={(fileIds, add, remove) => mutate(() => api.setTags(fileIds, add, remove))}
-    oncreate={(name) => mutate(() => api.createTag(name))}
-    onclose={() => (tagging = null)}
+  <!-- Including the rest of a group replaces the targets: start the picker afresh. -->
+  {#key tagging}
+    <TagPicker
+      targets={tagging.targets}
+      label={tagging.label}
+      expand={tagging.expand}
+      {tags}
+      onchange={(fileIds, add, remove) => mutate(() => api.setTags(fileIds, add, remove))}
+      oncreate={(name) => mutate(() => api.createTag(name))}
+      onclose={() => (tagging = null)}
+    />
+  {/key}
+{/if}
+
+{#if grouping}
+  {@const edit = grouping}
+  <GroupDialog
+    label={edit.label}
+    count={edit.fileIds.length}
+    suggested={edit.suggested}
+    {groups}
+    oncreate={async (name) => {
+      // Errors stay in the dialog.
+      await api.createGroup(name, edit.fileIds);
+      version++;
+    }}
+    onadd={async (group) => {
+      await api.addToGroup(group.id, edit.fileIds);
+      version++;
+    }}
+    onclose={() => (grouping = null)}
+  />
+{/if}
+
+{#if renamingGroup}
+  {@const group = renamingGroup}
+  <RenameDialog
+    name={group.name}
+    title="Rename group"
+    keepExtension={false}
+    onsubmit={async (name) => {
+      await api.renameGroup(group.id, name);
+      version++;
+    }}
+    onclose={() => (renamingGroup = null)}
+  />
+{/if}
+
+{#if suggesting}
+  <SuggestDialog
+    folder={suggesting.folder}
+    suggestions={suggesting.suggestions}
+    oncreate={async (chosen) => {
+      try {
+        for (const s of chosen) await api.createGroup(s.name, s.fileIds);
+      } finally {
+        version++;
+      }
+    }}
+    onclose={() => (suggesting = null)}
   />
 {/if}
 
