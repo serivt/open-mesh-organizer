@@ -6,11 +6,13 @@
   import { isTrashKey, modKey, revealLabel, trashHint, trashName } from '../lib/platform';
   import ContextMenu from './ContextMenu.svelte';
   import TagChips from './TagChips.svelte';
-  import type { Filter, GroupInfo, Menu, MenuItem, ModelActions, ModelSummary, Tag } from '../lib/types';
+  import type { App, Filter, GroupInfo, Menu, MenuItem, ModelActions, ModelSummary, Tag } from '../lib/types';
 
   interface Props {
     filter: Filter;
     tags: Tag[];
+    /** Programs saved to open models with. */
+    apps: App[];
     /** Changes whenever the index changes. */
     version: number;
     /** False while something else (viewer, a dialog) owns the keyboard. */
@@ -18,7 +20,7 @@
     actions: ModelActions;
   }
 
-  let { filter, tags, version, active, actions }: Props = $props();
+  let { filter, tags, apps, version, active, actions }: Props = $props();
 
   // Fixed-size cells keep virtualization to simple arithmetic.
   const CELL_W = 168;
@@ -267,6 +269,9 @@
       items: [
         { label: 'Open', hint: 'Space', disabled: !one, run: () => actions.open(one!) },
         { label: 'Open with default app', disabled: !one, run: () => actions.openExternal(one!) },
+        ...apps.map((app): MenuItem => ({ label: `Open in ${app.name}`, run: () => actions.openWith(app, models) })),
+        { label: 'Open with other app…', run: () => actions.openWithOther(models) },
+        ...(apps.length > 0 ? [{ label: 'Edit app list…', run: actions.manageApps }] : []),
         { label: revealLabel, disabled: !one, run: () => actions.reveal(one!) },
         { label: models.length > 1 ? 'Copy paths' : 'Copy path', run: () => actions.copyPath(models) },
         'separator',

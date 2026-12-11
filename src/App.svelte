@@ -5,6 +5,7 @@
   import { suggestGroupName } from './lib/groups';
   import { absolutePath, trashName } from './lib/platform';
   import type {
+    App,
     Filter,
     FolderNode,
     FormatCount,
@@ -31,6 +32,7 @@
   import RenameDialog from './components/RenameDialog.svelte';
   import GroupDialog from './components/GroupDialog.svelte';
   import SuggestDialog from './components/SuggestDialog.svelte';
+  import AppsDialog from './components/AppsDialog.svelte';
 
   let roots = $state.raw<Root[]>([]);
   let trees = $state.raw<Record<number, FolderNode>>({});
@@ -43,10 +45,12 @@
   let grouping = $state.raw<GroupEdit | null>(null);
   let groups = $state.raw<Group[]>([]);
   let renamingGroup = $state.raw<GroupInfo | null>(null);
+  let apps = $state.raw<App[]>([]);
+  let managingApps = $state(false);
   let suggesting = $state.raw<{ folder: string; suggestions: GroupSuggestion[] } | null>(null);
   /** A dialog or the viewer owns the keyboard. */
   const busy = $derived(
-    [viewing, tagging, renaming, grouping, renamingGroup, suggesting].some((open) => open !== null),
+    [viewing, tagging, renaming, grouping, renamingGroup, suggesting].some((open) => open !== null) || managingApps,
   );
   let tags = $state.raw<Tag[]>([]);
   let tagFilter = $state.raw<number[]>([]);
@@ -118,6 +122,7 @@
     }
     formats = await api.formatCounts();
     favoriteCount = await api.favoriteCount();
+    apps = await api.listApps();
     roots = await api.listRoots();
     const entries = await Promise.all(roots.map(async (r) => [r.id, await api.folderTree(r.id)] as const));
     trees = Object.fromEntries(entries);
@@ -298,6 +303,15 @@
   const modelActions: ModelActions = {
     open: (m) => (viewing = m),
     openExternal: (m) => run(() => api.openModel(m.id)),
+    openWith: (app, models) => run(() => api.openWith(app.id, models.map((m) => m.id))),
+    openWithOther: (models) =>
+      run(async () => {
+        const app = await api.addApp();
+        if (!app) return;
+        apps = await api.listApps();
+        await api.openWith(app.id, models.map((m) => m.id));
+      }),
+    manageApps: () => (managingApps = true),
     reveal: (m) => run(() => api.revealModel(m.id)),
     copyPath: copyPaths,
     tag: tagModels,
@@ -430,7 +444,7 @@
         collapse={view.collapseGroups}
         oncollapse={(collapseGroups) => setView({ collapseGroups })}
       />
-      <Grid {filter} {tags} {version} active={!busy} actions={modelActions} />
+      <Grid {filter} {tags} {apps} {version} active={!busy} actions={modelActions} />
     {/if}
   </main>
 </div>
@@ -496,6 +510,20 @@
       }
     }}
     onclose={() => (suggesting = null)}
+  />
+{/if}
+
+{#if managingApps}
+  <AppsDialog
+    {apps}
+    onadd={async () => {
+      if (await api.addApp()) apps = await api.listApps();
+    }}
+    onremove={async (app) => {
+      await api.removeApp(app.id);
+      apps = await api.listApps();
+    }}
+    onclose={() => (managingApps = false)}
   />
 {/if}
 

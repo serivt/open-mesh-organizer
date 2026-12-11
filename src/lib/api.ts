@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ask, open } from '@tauri-apps/plugin-dialog';
 import { isWindows } from './platform';
-import type { FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Progress, Root, Tag, TagTarget } from './types';
+import type { App, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Progress, Root, Tag, TagTarget } from './types';
 
 export const listRoots = () => invoke<Root[]>('list_roots');
 export const addRoot = (path: string) => invoke<Root>('add_root', { path });
@@ -16,6 +16,12 @@ export const rescanRoot = (rootId: number) => invoke<void>('rescan_root', { root
 
 /** Opens a model with the program the system associates with it. */
 export const openModel = (id: number) => invoke<void>('open_model', { id });
+/** Programs saved to open models with. */
+export const listApps = () => invoke<App[]>('list_apps');
+/** Shows the system picker and saves the chosen program; null if cancelled. */
+export const addApp = () => invoke<App | null>('add_app');
+export const removeApp = (id: number) => invoke<void>('remove_app', { id });
+export const openWith = (appId: number, ids: number[]) => invoke<void>('open_with', { appId, ids });
 export const revealModel = (id: number) => invoke<void>('reveal_model', { id });
 export const revealFolder = (rootId: number, dir: string) => invoke<void>('reveal_folder', { rootId, dir });
 export const renameModel = (id: number, name: string) => invoke<void>('rename_model', { id, name });

@@ -1,5 +1,12 @@
 // Mirrors of the Rust types in crates/core/src/db/mod.rs (serialized camelCase).
 
+/** A program the user picked to open models with, such as a slicer. */
+export interface App {
+  id: number;
+  name: string;
+  path: string;
+}
+
 export interface Root {
   id: number;
   path: string;
@@ -163,6 +170,10 @@ export interface Menu {
 export interface ModelActions {
   open: (model: ModelSummary) => void;
   openExternal: (model: ModelSummary) => void;
+  openWith: (app: App, models: ModelSummary[]) => void;
+  /** Pick an app with the system picker, save it and open the models in it. */
+  openWithOther: (models: ModelSummary[]) => void;
+  manageApps: () => void;
   reveal: (model: ModelSummary) => void;
   copyPath: (models: ModelSummary[]) => void;
   tag: (models: ModelSummary[]) => void;
