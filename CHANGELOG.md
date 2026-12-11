@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ChiTuBox's own preview as the thumbnail.
 - Favorites: star models (`F`) and list them from the sidebar.
 - Collapse an added folder to hide its subfolders in the sidebar.
+- Open with: open models in a program you pick, such as a slicer; it is remembered.
 
 ## [0.2.0] - 2026-12-11
 

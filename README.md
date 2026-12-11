@@ -29,10 +29,11 @@ A lightweight, local organizer and viewer for STL, 3MF, OBJ and ChiTuBox project
   sidebar to filter; several tags narrow the results.
 - Favorites: press `F`, click the star on a card or right-click a model. Favorites in the
   sidebar shows them all; it combines with tags, formats and search.
-- Right-click a model to open it, open it in its default app (e.g. your slicer), show it
-  in Finder/Explorer, copy its path, edit tags, rename it (`F2`) or move it to the trash
-  (`Delete`, or Cmd+Backspace on macOS). Right-click a folder to tag everything in it,
-  show it, rescan it or remove it from the library.
+- Right-click a model to open it, open it in its default app or in a program you choose
+  (your slicers are remembered for next time), show it in Finder/Explorer, copy its path,
+  edit tags, rename it (`F2`) or move it to the trash (`Delete`, or Cmd+Backspace on
+  macOS). Right-click a folder to tag everything in it, show it, rescan it or remove it
+  from the library.
 - Filter by format (STL, 3MF, OBJ or CTP) from the sidebar; it combines with folders, tags and
   search.
 - File size on every model and the total size of each folder in the sidebar.

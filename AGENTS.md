@@ -81,7 +81,9 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
   brings its tags back.
 - Opening and revealing files use `tauri-plugin-opener`'s Rust functions only; the
   plugin is not registered, so the frontend cannot open arbitrary paths. Commands take
-  file ids and resolve paths from the index.
+  file ids and resolve paths from the index. "Open with" programs (`db/apps.rs`, table
+  `apps`) are picked by the native dialog from Rust (`add_app`) and referred to by id,
+  so the page can never choose what gets run.
 
 ## Commands
 
