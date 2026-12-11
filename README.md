@@ -8,8 +8,8 @@ A lightweight, local organizer and viewer for STL and 3MF files for 3D printing.
 - **Fast.** Thumbnails are rendered on the CPU in parallel, in the background, and
   multi-hundred-megabyte resin models are fine. The grid handles thousands of models.
 
-> Status: early development. Milestone 1 (folder scanning, grid, thumbnails) works.
-> The 3D viewer and tags/search are next.
+> Status: early development. Folder scanning, the thumbnail grid and the 3D viewer work.
+> Tags and search are next.
 
 ## Features
 
@@ -17,7 +17,9 @@ A lightweight, local organizer and viewer for STL and 3MF files for 3D printing.
   files are reprocessed.
 - STL (binary and ASCII) and 3MF, including multi-part 3MF from Bambu Studio and
   OrcaSlicer and their embedded thumbnails.
-- Model size in millimetres.
+- 3D viewer (Space or double-click): rotate, zoom, pan, size in millimetres.
+  Large models load with a progress bar.
+- Keyboard navigation in the grid with the arrow keys.
 - Tags survive files being moved or renamed outside the app (matched by content hash).
 
 ## Building

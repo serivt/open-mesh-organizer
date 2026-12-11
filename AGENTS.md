@@ -21,7 +21,7 @@ v1: thumbnail gallery of chosen folders, fast 3D viewer (rotate, zoom, size in m
 tags and search. Out of scope: slicing, mesh editing, print data, other formats
 (OBJ, STEP, .lys, .chitubox).
 
-Milestones: 1) scan + grid + thumbnails (done), 2) 3D viewer with dimensions,
+Milestones: 1) scan + grid + thumbnails (done), 2) 3D viewer with dimensions (done),
 3) tags and search.
 
 ## Stack and layout
@@ -29,13 +29,17 @@ Milestones: 1) scan + grid + thumbnails (done), 2) 3D viewer with dimensions,
 - `crates/core` (`omo-core`): all logic, no Tauri dependency, so tests build fast.
   - `mesh/` STL (binary + ASCII, own parser) and 3MF (zip + streaming XML, Production
     extension components, units). Everything is reduced to triangles in millimetres.
+  - `mesh/wire.rs` binary format the viewer receives (32-byte header + f32 positions).
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `db/` SQLite schema (`schema.sql`), migrations via `user_version`, queries.
   - `scan/` walk + diff (path, size, mtime), per-file processing, `indexer.rs`
     (coordinator thread, rayon pool with a memory budget, file watcher).
 - `src-tauri`: thin Tauri 2 shell: commands, events, the `omo://` protocol.
-- `src`: Svelte 5 + TypeScript + Vite frontend (no SvelteKit). three.js comes with milestone 2.
+- `src`: Svelte 5 + TypeScript + Vite frontend (no SvelteKit).
+  - `src/viewer/` three.js scene (Z up, flat shading without normals, render on demand)
+    and the binary mesh loader. The viewer component is imported lazily so three.js
+    never slows down startup.
 
 ## Design rules worth knowing
 
@@ -45,8 +49,9 @@ Milestones: 1) scan + grid + thumbnails (done), 2) 3D viewer with dimensions,
   because the path stays the same.
 - Only the indexer thread writes during indexing; commands use a separate connection
   (WAL mode).
-- Binary data never goes through JSON: thumbnails (and later meshes) are served by the
-  `omo://localhost/...` protocol (`http://omo.localhost/...` on Windows).
+- Binary data never goes through JSON: thumbnails (`thumb/{hash}`) and meshes
+  (`mesh/{file id}`) are served by the `omo://localhost/...` protocol
+  (`http://omo.localhost/...` on Windows).
 - Files are read with `fs::read`, not mmap: a file truncated while mapped would crash
   the app with SIGBUS. Binary STL is rendered straight from the read buffer.
 - A root that cannot be read (unplugged drive) is skipped, never treated as empty.
@@ -70,4 +75,6 @@ cargo run -p omo-core --release --example thumbnail -- model.stl out.png
 - Commits follow the repo's commit skill (`.claude/skills/commit/SKILL.md`, invoked as
   `/commit` in Claude Code): `<emoji> <Imperative description>`, atomic, no co-author
   lines. Never push unless asked.
+- Tauri plugin calls need a permission in `src-tauri/capabilities/default.json`;
+  `window.confirm`/`alert` go through the dialog plugin, so use its `ask()` instead.
 - TypeScript is pinned to 6.x because svelte-check does not support 7 yet.
