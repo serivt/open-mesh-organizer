@@ -12,6 +12,9 @@
 //! | 32     | `[f32]`    | 9 floats (3 vertices) per tri  |
 //!
 //! Normals are not sent: the viewer shades flat from screen-space derivatives.
+//!
+//! A second block with the same layout may follow: the supports of a ChiTuBox
+//! project. The first block's bounds are the model's alone.
 
 use super::{Bounds, Format, MeshError, TriangleSource, ctp, obj, stl, threemf};
 
@@ -24,7 +27,14 @@ pub fn load(format: Format, data: &[u8]) -> Result<Vec<u8>, MeshError> {
         Format::Stl => Ok(encode(stl::parse(data)?.as_source())),
         Format::ThreeMf => Ok(encode(&threemf::parse(data)?.mesh)),
         Format::Obj => Ok(encode(&obj::parse(data)?)),
-        Format::Ctp => Ok(encode(&ctp::parse(data)?)),
+        Format::Ctp => {
+            let mut out = encode(&ctp::parse(data)?);
+            let supports = ctp::supports(data);
+            if !supports.positions.is_empty() {
+                out.extend(encode(&supports));
+            }
+            Ok(out)
+        }
     }
 }
 

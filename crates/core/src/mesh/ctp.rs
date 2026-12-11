@@ -1,6 +1,5 @@
-//! ChiTuBox project files (`.ctp`): the models as placed on the plate, plus a preview
-//! image of the plate. Only the meshes and the preview are read; supports, print
-//! settings and slicing data are ignored.
+//! ChiTuBox project files (`.ctp`): the models as placed on the plate, their supports
+//! and a preview image of the plate. Print settings and slicing data are ignored.
 //!
 //! The format is undocumented. Layout as found in ChiTuBox files, all little-endian:
 //!
@@ -17,45 +16,62 @@
 //! | mesh + 0x00       | magic `0xAB231255`                                       |
 //! | mesh + 0x08       | vertex offset, vertex count (`u64` each), `[f32; 3]` each |
 //! | mesh + 0x18       | index offset, index count (`u64` each), `u32` each       |
+//! | object + 0xD0     | `u64` number of support records                          |
+//! | support + 0x00    | magic `0xAB231256`; records are 0x28 bytes apart         |
+//! | support + 0x18    | segment count, segment offset (`u64` each)               |
+//! | segment + 0x00    | kind (`u32`), sides (`u32`); segments are 0x30 bytes    |
+//! | segment + 0x08    | ends `a`, `b` (`[f32; 3]` each), radii at `a`, `b` (`f32`) |
 //!
-//! Vertices are already in plate coordinates, in millimetres, in the orientation the
-//! model was given in ChiTuBox (often tilted for printing).
+//! Vertices are in millimetres, in the orientation the model was given in ChiTuBox
+//! (often tilted for printing). Supports share their frame and reach down to the plate.
+//! A segment is a tapered cylinder from `a` to `b`, except kind 9: a ball at the
+//! midpoint (the knots where supports join).
 //!
 //! The header's object count is not known, so further objects are found by their magic
 //! after the previous object's mesh, and only kept when every offset checks out.
 
-use super::{Mesh, MeshError};
+use super::{Mesh, MeshError, Vec3};
 use crate::render::Image;
 
 const FILE_MAGIC: u32 = 0xAB23_1253;
 const OBJECT_MAGIC: u32 = 0xAB23_1254;
 const MESH_MAGIC: u32 = 0xAB23_1255;
+const SUPPORT_MAGIC: u32 = 0xAB23_1256;
+const BALL: u32 = 9;
 
 /// Upper bound on objects; a plate never holds more and it bounds the scan.
 const MAX_OBJECTS: usize = 256;
 /// Previews are a few megapixels; anything larger is not a preview.
 const MAX_PREVIEW_PIXELS: u64 = 16 * 1024 * 1024;
+/// Bounds support records and segments per object; real plates have a few thousand.
+const MAX_SUPPORTS: u64 = 1 << 20;
+/// Sides of the cylinders built for supports.
+const SIDES: usize = 8;
 
 /// All objects on the plate as one triangle soup.
 pub fn parse(bytes: &[u8]) -> Result<Mesh, MeshError> {
-    if u32_at(bytes, 0) != Some(FILE_MAGIC) {
-        return Err(MeshError::Malformed("not a ChiTuBox project".into()));
-    }
-    let first = u64_at(bytes, 0x18).ok_or(MeshError::Truncated)?;
     let mut mesh = Mesh::default();
-    let mut next = Some(first);
-    let mut objects = 0;
-    while let Some(offset) = next.take() {
-        let end = read_object(bytes, offset, &mut mesh)?;
-        objects += 1;
-        if objects < MAX_OBJECTS {
-            next = find_object(bytes, end);
-        }
+    for object in objects(bytes)? {
+        read_mesh(bytes, &object, &mut mesh)?;
     }
     if mesh.positions.is_empty() {
         return Err(MeshError::Empty);
     }
     Ok(mesh)
+}
+
+/// The supports of every object, built as triangles in the models' frame. Empty when
+/// there are none or they cannot be read: the model is still worth showing.
+pub fn supports(bytes: &[u8]) -> Mesh {
+    let mut mesh = Mesh::default();
+    for object in objects(bytes).unwrap_or_default() {
+        // Each object's supports are kept only when all of them read cleanly.
+        let mut own = Mesh::default();
+        if read_supports(bytes, object.offset, &mut own).is_some() {
+            mesh.positions.extend_from_slice(&own.positions);
+        }
+    }
+    mesh
 }
 
 /// The plate preview ChiTuBox stores, scaled to fit `size` × `size`. Its black
@@ -74,8 +90,41 @@ pub fn preview(bytes: &[u8], size: u32) -> Option<Image> {
     Some(downscale(&rgba, width, height, size))
 }
 
-/// Appends one object's triangles and returns where its mesh data ends.
-fn read_object(bytes: &[u8], offset: u64, mesh: &mut Mesh) -> Result<u64, MeshError> {
+struct Object {
+    offset: u64,
+    vertex_offset: u64,
+    vertex_count: u64,
+    index_offset: u64,
+    index_count: u64,
+}
+
+impl Object {
+    /// Where the object's mesh data ends.
+    fn end(&self) -> u64 {
+        (self.vertex_offset + self.vertex_count * 12).max(self.index_offset + self.index_count * 4)
+    }
+}
+
+/// Every object on the plate, with its mesh checked to lie within the file.
+fn objects(bytes: &[u8]) -> Result<Vec<Object>, MeshError> {
+    if u32_at(bytes, 0) != Some(FILE_MAGIC) {
+        return Err(MeshError::Malformed("not a ChiTuBox project".into()));
+    }
+    let first = u64_at(bytes, 0x18).ok_or(MeshError::Truncated)?;
+    let mut objects: Vec<Object> = Vec::new();
+    let mut next = Some(first);
+    while let Some(offset) = next.take() {
+        let object = read_object(bytes, offset)?;
+        next = find_object(bytes, object.end());
+        objects.push(object);
+        if objects.len() == MAX_OBJECTS {
+            break;
+        }
+    }
+    Ok(objects)
+}
+
+fn read_object(bytes: &[u8], offset: u64) -> Result<Object, MeshError> {
     let at = |rel: u64| offset.checked_add(rel).ok_or(MeshError::Truncated);
     if u32_at(bytes, at(0)?) != Some(OBJECT_MAGIC) {
         return Err(MeshError::Malformed("object record not found".into()));
@@ -91,24 +140,35 @@ fn read_object(bytes: &[u8], offset: u64, mesh: &mut Mesh) -> Result<u64, MeshEr
             .and_then(|o| u64_at(bytes, o))
             .ok_or(MeshError::Truncated)
     };
-    let (vertex_offset, vertex_count) = (field(0x08)?, field(0x10)?);
-    let (index_offset, index_count) = (field(0x18)?, field(0x20)?);
-    let vertices = slice(
-        bytes,
-        vertex_offset,
-        vertex_count.checked_mul(12).ok_or(MeshError::Truncated)?,
-    )
-    .ok_or(MeshError::Truncated)?;
-    let indices = slice(
-        bytes,
-        index_offset,
-        index_count.checked_mul(4).ok_or(MeshError::Truncated)?,
-    )
-    .ok_or(MeshError::Truncated)?;
-    if index_count % 3 != 0 {
+    let object = Object {
+        offset,
+        vertex_offset: field(0x08)?,
+        vertex_count: field(0x10)?,
+        index_offset: field(0x18)?,
+        index_count: field(0x20)?,
+    };
+    let within = |offset: u64, count: u64, size: u64| {
+        count
+            .checked_mul(size)
+            .and_then(|len| slice(bytes, offset, len))
+            .is_some()
+    };
+    if !within(object.vertex_offset, object.vertex_count, 12)
+        || !within(object.index_offset, object.index_count, 4)
+    {
+        return Err(MeshError::Truncated);
+    }
+    if !object.index_count.is_multiple_of(3) {
         return Err(MeshError::Malformed("index count is not a multiple of 3".into()));
     }
+    Ok(object)
+}
 
+/// Appends one object's triangles.
+fn read_mesh(bytes: &[u8], object: &Object, mesh: &mut Mesh) -> Result<(), MeshError> {
+    // Both ranges were checked by `read_object`.
+    let vertices = slice(bytes, object.vertex_offset, object.vertex_count * 12).unwrap_or_default();
+    let indices = slice(bytes, object.index_offset, object.index_count * 4).unwrap_or_default();
     let vertex = |i: u32| -> Result<[f32; 3], MeshError> {
         let o = (i as usize)
             .checked_mul(12)
@@ -117,12 +177,123 @@ fn read_object(bytes: &[u8], offset: u64, mesh: &mut Mesh) -> Result<u64, MeshEr
         let c = |k: usize| f32::from_le_bytes(vertices[o + k..o + k + 4].try_into().unwrap());
         Ok([c(0), c(4), c(8)])
     };
-    mesh.positions.reserve(index_count as usize * 3);
+    mesh.positions.reserve(object.index_count as usize * 3);
     for tri in indices.as_chunks::<12>().0 {
         let index = |k: usize| u32::from_le_bytes(tri[k..k + 4].try_into().unwrap());
         mesh.push(&[vertex(index(0))?, vertex(index(4))?, vertex(index(8))?]);
     }
-    Ok((vertex_offset + vertex_count * 12).max(index_offset + index_count * 4))
+    Ok(())
+}
+
+/// Appends the supports of the object at `offset`; `None` when anything is off.
+fn read_supports(bytes: &[u8], offset: u64, mesh: &mut Mesh) -> Option<()> {
+    let list = u64_at(bytes, offset.checked_add(0xC8)?)?;
+    let count = u64_at(bytes, offset.checked_add(0xD0)?)?;
+    if count > MAX_SUPPORTS {
+        return None;
+    }
+    let mut segments_left = MAX_SUPPORTS;
+    for k in 0..count {
+        let record = list.checked_add(k * 0x28)?;
+        if u32_at(bytes, record)? != SUPPORT_MAGIC {
+            return None;
+        }
+        let segments = u64_at(bytes, record + 0x18)?;
+        let first = u64_at(bytes, record + 0x20)?;
+        segments_left = segments_left.checked_sub(segments)?;
+        for s in 0..segments {
+            let segment = slice(bytes, first.checked_add(s * 0x30)?, 0x30)?;
+            let kind = u32::from_le_bytes(segment[..4].try_into().ok()?);
+            let f = |i: usize| f32::from_le_bytes(segment[8 + i * 4..12 + i * 4].try_into().unwrap());
+            let (a, b, ra, rb) = ([f(0), f(1), f(2)], [f(3), f(4), f(5)], f(6), f(7));
+            let sane = |r: f32| r.is_finite() && (0.0..100.0).contains(&r);
+            if !a.iter().chain(&b).all(|c| c.is_finite()) || !sane(ra) || !sane(rb) {
+                return None;
+            }
+            if kind == BALL {
+                ball(mesh, [0, 1, 2].map(|i| (a[i] + b[i]) / 2.0), ra);
+            } else {
+                cylinder(mesh, a, b, ra, rb);
+            }
+        }
+    }
+    Some(())
+}
+
+/// A capped cylinder from `a` to `b`, tapering from radius `ra` to `rb`.
+fn cylinder(mesh: &mut Mesh, a: Vec3, b: Vec3, ra: f32, rb: f32) {
+    let axis = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let Some((u, v)) = perpendiculars(axis) else {
+        return;
+    };
+    let ring = |center: Vec3, r: f32| -> [Vec3; SIDES] {
+        std::array::from_fn(|i| {
+            let t = i as f32 / SIDES as f32 * std::f32::consts::TAU;
+            let (s, c) = t.sin_cos();
+            [0, 1, 2].map(|k| center[k] + r * (c * u[k] + s * v[k]))
+        })
+    };
+    let (ring_a, ring_b) = (ring(a, ra), ring(b, rb));
+    for i in 0..SIDES {
+        let j = (i + 1) % SIDES;
+        mesh.push(&[ring_a[i], ring_a[j], ring_b[j]]);
+        mesh.push(&[ring_a[i], ring_b[j], ring_b[i]]);
+        mesh.push(&[a, ring_a[j], ring_a[i]]);
+        mesh.push(&[b, ring_b[i], ring_b[j]]);
+    }
+}
+
+/// A ball of radius `r`, in latitude bands.
+fn ball(mesh: &mut Mesh, center: Vec3, r: f32) {
+    const BANDS: usize = SIDES / 2;
+    let point = |band: usize, side: usize| -> Vec3 {
+        let polar = band as f32 / BANDS as f32 * std::f32::consts::PI;
+        let azimuth = side as f32 / SIDES as f32 * std::f32::consts::TAU;
+        let (ring, z) = (polar.sin() * r, polar.cos() * r);
+        [
+            center[0] + ring * azimuth.cos(),
+            center[1] + ring * azimuth.sin(),
+            center[2] + z,
+        ]
+    };
+    for band in 0..BANDS {
+        for side in 0..SIDES {
+            let (p, q) = (point(band, side), point(band, side + 1));
+            let (s, t) = (point(band + 1, side), point(band + 1, side + 1));
+            if band > 0 {
+                mesh.push(&[p, s, q]);
+            }
+            if band + 1 < BANDS {
+                mesh.push(&[q, s, t]);
+            }
+        }
+    }
+}
+
+/// Two unit vectors perpendicular to `axis` and to each other; `None` for a point.
+fn perpendiculars(axis: Vec3) -> Option<(Vec3, Vec3)> {
+    let length = axis.iter().map(|c| c * c).sum::<f32>().sqrt();
+    if length < 1e-6 {
+        return None;
+    }
+    let n = axis.map(|c| c / length);
+    // Any vector not parallel to the axis gives the first perpendicular.
+    let other = if n[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let cross = |a: Vec3, b: Vec3| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let u = cross(n, other);
+    let ul = u.iter().map(|c| c * c).sum::<f32>().sqrt();
+    let u = u.map(|c| c / ul);
+    Some((u, cross(n, u)))
 }
 
 /// The next object record after `from`, if its mesh block is where it says.
@@ -272,6 +443,56 @@ mod tests {
         assert_eq!(mesh.triangle_count(), 2);
         assert_eq!(&mesh.positions[9..12], &[10., 20., 5.]);
         assert_eq!(&mesh.positions[12..15], &[11., 20., 5.]);
+    }
+
+    /// Adds one support record to the first object: a cylinder and a ball.
+    fn with_supports(mut f: Vec<u8>) -> Vec<u8> {
+        let (record, segments) = (f.len(), f.len() + 0x28);
+        put(&mut f, 0x200 + 0xC8, &(record as u64).to_le_bytes());
+        put(&mut f, 0x200 + 0xD0, &1u64.to_le_bytes());
+        put(&mut f, record, &SUPPORT_MAGIC.to_le_bytes());
+        put(&mut f, record + 0x18, &2u64.to_le_bytes());
+        put(&mut f, record + 0x20, &(segments as u64).to_le_bytes());
+        for (i, (kind, values)) in [
+            (1u32, [0f32, 0., 5., 0., 0., -5., 0.5, 1.]),
+            (BALL, [0., 0., 6., 0., 0., 7., 0.5, 0.5]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let segment = segments + i * 0x30;
+            put(&mut f, segment, &kind.to_le_bytes());
+            put(&mut f, segment + 4, &7u32.to_le_bytes());
+            let floats: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            put(&mut f, segment + 8, &floats);
+            put(&mut f, segment + 0x2C, &[0; 4]);
+        }
+        f
+    }
+
+    #[test]
+    fn builds_supports_in_the_model_frame() {
+        let f = with_supports(project(&[[0.; 3]]));
+        assert_eq!(
+            parse(&f).unwrap().triangle_count(),
+            1,
+            "supports are not part of the model"
+        );
+        let built = supports(&f);
+        assert_eq!(built.triangle_count(), 4 * SIDES + 2 * SIDES * (SIDES / 2 - 1));
+        let bounds = crate::mesh::Bounds::of(&built);
+        assert!((bounds.min[2] + 5.0).abs() < 1e-4 && (bounds.max[2] - 7.0).abs() < 1e-4);
+        assert!((bounds.max[0] - 1.0).abs() < 1e-4, "widest end sets the radius");
+
+        assert_eq!(supports(&project(&[[0.; 3]])).triangle_count(), 0);
+        let mut broken = f.clone();
+        let record = u64::from_le_bytes(broken[0x2C8..0x2D0].try_into().unwrap()) as usize;
+        put(&mut broken, record, &0u32.to_le_bytes());
+        assert_eq!(
+            supports(&broken).triangle_count(),
+            0,
+            "unreadable supports are skipped"
+        );
     }
 
     #[test]
