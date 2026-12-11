@@ -91,3 +91,5 @@ fails while a file is still open (Windows cannot delete open files).
 - Tauri plugin calls need a permission in `src-tauri/capabilities/default.json`;
   `window.confirm`/`alert` go through the dialog plugin, so use its `ask()` instead.
 - TypeScript is pinned to 6.x because svelte-check does not support 7 yet.
+- Rust is pinned in `rust-toolchain.toml` so local builds and CI see the same lints;
+  bump it deliberately and fix new clippy warnings in the same change.

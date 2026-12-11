@@ -1,0 +1,4 @@
+# Same compiler locally and in CI, so new lints never surprise either side.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
