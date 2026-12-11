@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use omo_core::db::{Db, FolderNode, FormatCount, ModelPage, ModelQuery, Root, Tag, TagTarget};
+use omo_core::db::{
+    Db, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Root, Tag, TagTarget,
+};
 use omo_core::mesh::wire;
 use omo_core::scan::indexer::{Events, Indexer};
 use omo_core::thumbs::{ThumbCache, mime_type};
@@ -121,6 +123,76 @@ fn set_tags(state: State<AppState>, file_ids: Vec<i64>, add: Vec<i64>, remove: V
         .map_err(err)?
         .set_tags(&file_ids, &add, &remove)
         .map_err(err)
+}
+
+#[tauri::command(async)]
+fn list_groups(state: State<AppState>) -> CmdResult<Vec<Group>> {
+    state.db.lock().map_err(err)?.groups().map_err(err)
+}
+
+#[tauri::command(async)]
+fn create_group(state: State<AppState>, name: String, file_ids: Vec<i64>) -> CmdResult<Group> {
+    state
+        .db
+        .lock()
+        .map_err(err)?
+        .create_group(&name, &file_ids)
+        .map_err(err)
+}
+
+#[tauri::command(async)]
+fn add_to_group(state: State<AppState>, group_id: i64, file_ids: Vec<i64>) -> CmdResult<()> {
+    state
+        .db
+        .lock()
+        .map_err(err)?
+        .add_to_group(group_id, &file_ids)
+        .map_err(err)
+}
+
+#[tauri::command(async)]
+fn remove_from_group(state: State<AppState>, file_ids: Vec<i64>) -> CmdResult<()> {
+    state
+        .db
+        .lock()
+        .map_err(err)?
+        .remove_from_group(&file_ids)
+        .map_err(err)
+}
+
+#[tauri::command(async)]
+fn rename_group(state: State<AppState>, id: i64, name: String) -> CmdResult<()> {
+    state.db.lock().map_err(err)?.rename_group(id, &name).map_err(err)
+}
+
+#[tauri::command(async)]
+fn delete_group(state: State<AppState>, id: i64) -> CmdResult<()> {
+    state.db.lock().map_err(err)?.delete_group(id).map_err(err)
+}
+
+#[tauri::command(async)]
+fn group_suggestions(state: State<AppState>, root_id: i64, dir: String) -> CmdResult<Vec<GroupSuggestion>> {
+    state
+        .db
+        .lock()
+        .map_err(err)?
+        .group_suggestions(root_id, &dir)
+        .map_err(err)
+}
+
+/// Every part of these groups with its tags, to tag whole groups at once.
+#[tauri::command(async)]
+fn group_tag_targets(state: State<AppState>, group_ids: Vec<i64>) -> CmdResult<Vec<TagTarget>> {
+    let db = state.db.lock().map_err(err)?;
+    let mut targets = Vec::new();
+    for id in group_ids {
+        let query = ModelQuery {
+            group_id: Some(id),
+            ..Default::default()
+        };
+        targets.extend(db.tag_targets(&query).map_err(err)?);
+    }
+    Ok(targets)
 }
 
 /// Path of a model that is currently on disk.
@@ -326,7 +398,15 @@ pub fn run() {
             create_tag,
             rename_tag,
             delete_tag,
-            set_tags
+            set_tags,
+            list_groups,
+            create_group,
+            add_to_group,
+            remove_from_group,
+            rename_group,
+            delete_group,
+            group_suggestions,
+            group_tag_targets
         ])
         .run(tauri::generate_context!())
         .expect("error while running Open Mesh Organizer");
