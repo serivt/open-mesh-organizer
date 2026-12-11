@@ -67,6 +67,7 @@ cargo run -p omo-core --release --example thumbnail -- model.stl out.png
 ## Conventions
 
 - Talk to the user in Spanish; code, comments, commits and docs in English.
-- Commits follow the `skt:commit` skill: `<emoji> <Imperative description>`, atomic,
-  no co-author lines. Never push unless asked.
+- Commits follow the repo's commit skill (`.claude/skills/commit/SKILL.md`, invoked as
+  `/commit` in Claude Code): `<emoji> <Imperative description>`, atomic, no co-author
+  lines. Never push unless asked.
 - TypeScript is pinned to 6.x because svelte-check does not support 7 yet.
