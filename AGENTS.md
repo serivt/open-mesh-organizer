@@ -1,0 +1,72 @@
+# Open Mesh Organizer
+
+Lightweight, local, open-source organizer and viewer for STL and 3MF files.
+It should open instantly and do a few things well.
+
+## Principles (non-negotiable)
+
+- Never import, copy, move or modify user files. Only read the folders the user points at.
+- No accounts, no cloud, no telemetry. Everything is local.
+- The app writes only its own SQLite index (`index.sqlite`) and the thumbnail cache
+  (`thumbs/`), both in the app data directory
+  (macOS: `~/Library/Application Support/io.github.serivt.open-mesh-organizer`).
+- One screen: folders and tags on the left, grid in the center, search on top.
+  The viewer opens with Space or double-click.
+- Minimal dependencies. Justify every new crate or npm package (in the PR/commit).
+- Must stay portable to Linux and Windows even though development happens on macOS.
+
+## Scope
+
+v1: thumbnail gallery of chosen folders, fast 3D viewer (rotate, zoom, size in mm),
+tags and search. Out of scope: slicing, mesh editing, print data, other formats
+(OBJ, STEP, .lys, .chitubox).
+
+Milestones: 1) scan + grid + thumbnails (done), 2) 3D viewer with dimensions,
+3) tags and search.
+
+## Stack and layout
+
+- `crates/core` (`omo-core`): all logic, no Tauri dependency, so tests build fast.
+  - `mesh/` STL (binary + ASCII, own parser) and 3MF (zip + streaming XML, Production
+    extension components, units). Everything is reduced to triangles in millimetres.
+  - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
+  - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
+  - `db/` SQLite schema (`schema.sql`), migrations via `user_version`, queries.
+  - `scan/` walk + diff (path, size, mtime), per-file processing, `indexer.rs`
+    (coordinator thread, rayon pool with a memory budget, file watcher).
+- `src-tauri`: thin Tauri 2 shell: commands, events, the `omo://` protocol.
+- `src`: Svelte 5 + TypeScript + Vite frontend (no SvelteKit). three.js comes with milestone 2.
+
+## Design rules worth knowing
+
+- Rows in `files` are identified by path. A vanished file becomes `status = 3` (missing)
+  instead of being deleted; when content with the same hash shows up elsewhere, the
+  old row is reused so its tags survive moves done outside the app. Edits keep the row
+  because the path stays the same.
+- Only the indexer thread writes during indexing; commands use a separate connection
+  (WAL mode).
+- Binary data never goes through JSON: thumbnails (and later meshes) are served by the
+  `omo://localhost/...` protocol (`http://omo.localhost/...` on Windows).
+- Files are read with `fs::read`, not mmap: a file truncated while mapped would crash
+  the app with SIGBUS. Binary STL is rendered straight from the read buffer.
+- A root that cannot be read (unplugged drive) is skipped, never treated as empty.
+
+## Commands
+
+```sh
+npm install                          # once
+npm run tauri dev                    # run the app (Vite + Tauri, hot reload)
+npm run tauri build                  # release bundle
+cargo test -p omo-core               # unit tests (parsers, rasterizer, db, indexer)
+cargo clippy --workspace --all-targets
+cargo fmt --all
+npm run check                        # svelte-check / TypeScript
+cargo run -p omo-core --release --example thumbnail -- model.stl out.png
+```
+
+## Conventions
+
+- Talk to the user in Spanish; code, comments, commits and docs in English.
+- Commits follow the `skt:commit` skill: `<emoji> <Imperative description>`, atomic,
+  no co-author lines. Never push unless asked.
+- TypeScript is pinned to 6.x because svelte-check does not support 7 yet.
