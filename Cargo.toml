@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/serivt/open-mesh-organizer"
+
+[workspace.dependencies]
+omo-core = { path = "crates/core" }
+serde = { version = "1", features = ["derive"] }
+
+[profile.dev.package."*"]
+# Parsing and rasterizing large meshes is painfully slow unoptimized.
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
