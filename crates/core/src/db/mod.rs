@@ -1619,7 +1619,7 @@ mod tests {
         let counts = db.format_counts().unwrap();
         assert_eq!(
             counts.iter().map(|c| (c.format, c.count)).collect::<Vec<_>>(),
-            [("stl", 2), ("3mf", 1), ("obj", 0)]
+            [("stl", 2), ("3mf", 1), ("obj", 0), ("ctp", 0)]
         );
     }
 

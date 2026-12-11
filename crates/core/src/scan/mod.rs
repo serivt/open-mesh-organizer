@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::db::{MeshMeta, ThumbKind};
-use crate::mesh::{Bounds, Format, MeshError, TriangleSource, obj, stl, threemf};
+use crate::mesh::{Bounds, Format, MeshError, TriangleSource, ctp, obj, stl, threemf};
 use crate::render::render;
 use crate::thumbs::{SUPERSAMPLE, THUMB_SIZE, ThumbCache, encode_png};
 
@@ -77,6 +77,11 @@ pub fn analyze(format: Format, data: &[u8], hash: &str, thumbs: &ThumbCache) -> 
             Ok(describe(&parsed.mesh, parsed.thumbnail.as_deref(), hash, thumbs))
         }
         Format::Obj => Ok(describe(&obj::parse(data)?, None, hash, thumbs)),
+        Format::Ctp => {
+            // ChiTuBox's own preview shows the plate with supports, as the user saw it.
+            let preview = ctp::preview(data, THUMB_SIZE).map(|image| encode_png(&image));
+            Ok(describe(&ctp::parse(data)?, preview.as_deref(), hash, thumbs))
+        }
     }
 }
 

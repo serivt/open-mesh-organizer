@@ -317,6 +317,8 @@ fn memory_cost(job: &Job) -> u64 {
         Format::ThreeMf => size * 6,
         // Text becomes a vertex array plus a triangle soup a bit larger than the file.
         Format::Obj => size * 3,
+        // Indexed vertices expand into a triangle soup about twice the file size.
+        Format::Ctp => size * 3,
     }
 }
 

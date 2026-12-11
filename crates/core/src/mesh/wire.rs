@@ -13,7 +13,7 @@
 //!
 //! Normals are not sent: the viewer shades flat from screen-space derivatives.
 
-use super::{Bounds, Format, MeshError, TriangleSource, obj, stl, threemf};
+use super::{Bounds, Format, MeshError, TriangleSource, ctp, obj, stl, threemf};
 
 pub const MAGIC: &[u8; 4] = b"OMOM";
 pub const HEADER_LEN: usize = 32;
@@ -24,6 +24,7 @@ pub fn load(format: Format, data: &[u8]) -> Result<Vec<u8>, MeshError> {
         Format::Stl => Ok(encode(stl::parse(data)?.as_source())),
         Format::ThreeMf => Ok(encode(&threemf::parse(data)?.mesh)),
         Format::Obj => Ok(encode(&obj::parse(data)?)),
+        Format::Ctp => Ok(encode(&ctp::parse(data)?)),
     }
 }
 
