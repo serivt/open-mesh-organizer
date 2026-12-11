@@ -82,6 +82,8 @@ pub struct ModelQuery {
     pub text: Option<String>,
     /// Models must carry every one of these tags.
     pub tag_ids: Vec<i64>,
+    /// Format names ("stl", "3mf"); models may have any of them. Empty means all.
+    pub formats: Vec<String>,
     pub offset: i64,
     pub limit: i64,
 }
@@ -138,6 +140,13 @@ pub struct FolderNode {
     /// Files in this folder and all its subfolders.
     pub count: i64,
     pub children: Vec<FolderNode>,
+}
+
+/// How many models on disk have a format.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FormatCount {
+    pub format: &'static str,
+    pub count: i64,
 }
 
 pub struct Db {
@@ -447,10 +456,7 @@ impl Db {
                     root_id: r.get(1)?,
                     name: r.get(2)?,
                     rel_path: r.get(3)?,
-                    format: match Format::from_i64(r.get(4)?) {
-                        Some(Format::ThreeMf) => "3mf",
-                        _ => "stl",
-                    },
+                    format: Format::from_i64(r.get(4)?).unwrap_or(Format::Stl).name(),
                     size: r.get(5)?,
                     hash: r.get::<_, Option<String>>(6)?.filter(|h| !h.is_empty()),
                     status: match Status::from_i64(r.get(7)?) {
@@ -505,6 +511,23 @@ impl Db {
             })
         })?
         .collect()
+    }
+
+    /// Every supported format with its number of models, including those with none.
+    pub fn format_counts(&self) -> Result<Vec<FormatCount>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT format, count(*) FROM files WHERE status != 3 GROUP BY format")?;
+        let counts: HashMap<i64, i64> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        Ok([Format::Stl, Format::ThreeMf]
+            .into_iter()
+            .map(|f| FormatCount {
+                format: f.name(),
+                count: counts.get(&(f as i64)).copied().unwrap_or(0),
+            })
+            .collect())
     }
 
     /// Returns the existing tag if one with the same name (ignoring case) exists.
@@ -724,6 +747,19 @@ fn model_filter(q: &ModelQuery) -> (String, Vec<Value>) {
         let escaped = word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
         let pattern = format!("%{escaped}%");
         args.extend([0, 1, 2].map(|_| Value::Text(pattern.clone())));
+    }
+
+    let mut formats: Vec<i64> = q
+        .formats
+        .iter()
+        .filter_map(|f| Format::from_name(f))
+        .map(|f| f as i64)
+        .collect();
+    formats.sort_unstable();
+    formats.dedup();
+    if !formats.is_empty() {
+        sql.push(format!("f.format IN ({})", vec!["?"; formats.len()].join(", ")));
+        args.extend(formats.into_iter().map(Value::from));
     }
 
     let mut tags = q.tag_ids.clone();
@@ -1289,6 +1325,38 @@ mod tests {
         assert_eq!(toys, expected);
         // Paging does not apply: a folder is tagged as a whole.
         assert_eq!(db.tag_targets(&q("")).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn filters_and_counts_by_format() {
+        let mut db = Db::open_in_memory().unwrap();
+        let root = db.add_root("/r").unwrap();
+        let mut files = vec![found("a.stl", 1), found("b.stl", 2), found("c.3mf", 3)];
+        files[2].format = Format::ThreeMf;
+        let jobs = scan(&mut db, &root, files);
+        finish(&mut db, &jobs, |j| j.size as u8);
+
+        let names = |formats: &[&str]| {
+            let page = db
+                .query_models(&ModelQuery {
+                    formats: formats.iter().map(|f| f.to_string()).collect(),
+                    limit: 10,
+                    ..Default::default()
+                })
+                .unwrap();
+            page.items.into_iter().map(|m| m.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&["3mf"]), ["c.3mf"]);
+        assert_eq!(names(&["stl"]).len(), 2);
+        assert_eq!(names(&["stl", "3mf"]).len(), 3);
+        // Unknown names are ignored rather than matching nothing.
+        assert_eq!(names(&["obj"]).len(), 3);
+
+        let counts = db.format_counts().unwrap();
+        assert_eq!(
+            counts.iter().map(|c| (c.format, c.count)).collect::<Vec<_>>(),
+            [("stl", 2), ("3mf", 1)]
+        );
     }
 
     #[test]

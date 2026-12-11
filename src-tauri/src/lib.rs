@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use omo_core::db::{Db, FolderNode, ModelPage, ModelQuery, Root, Tag, TagTarget};
+use omo_core::db::{Db, FolderNode, FormatCount, ModelPage, ModelQuery, Root, Tag, TagTarget};
 use omo_core::mesh::wire;
 use omo_core::scan::indexer::{Events, Indexer};
 use omo_core::thumbs::{ThumbCache, mime_type};
@@ -75,6 +75,11 @@ fn folder_tree(state: State<AppState>, root_id: i64) -> CmdResult<FolderNode> {
 #[tauri::command(async)]
 fn query_models(state: State<AppState>, query: ModelQuery) -> CmdResult<ModelPage> {
     state.db.lock().map_err(err)?.query_models(&query).map_err(err)
+}
+
+#[tauri::command(async)]
+fn format_counts(state: State<AppState>) -> CmdResult<Vec<FormatCount>> {
+    state.db.lock().map_err(err)?.format_counts().map_err(err)
 }
 
 #[tauri::command(async)]
@@ -315,6 +320,7 @@ pub fn run() {
             reveal_folder,
             rename_model,
             trash_models,
+            format_counts,
             list_tags,
             folder_tag_targets,
             create_tag,

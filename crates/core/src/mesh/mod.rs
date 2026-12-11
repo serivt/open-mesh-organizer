@@ -128,6 +128,20 @@ impl Format {
             _ => None,
         }
     }
+
+    /// Short lowercase name, as shown to users and used by the frontend.
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::Stl => "stl",
+            Format::ThreeMf => "3mf",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Format> {
+        [Format::Stl, Format::ThreeMf]
+            .into_iter()
+            .find(|f| f.name() == name)
+    }
 }
 
 #[derive(Debug)]
