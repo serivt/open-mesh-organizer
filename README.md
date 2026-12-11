@@ -36,7 +36,8 @@ A lightweight, local organizer and viewer for STL, 3MF and OBJ files for 3D prin
   and press Cmd/Ctrl+G, group a whole folder, or let the app suggest groups from shared
   name stems (`dragon_head`, `dragon_wing`). When one part matches a search or a tag,
   the whole group shows up, together. Stack each group into one card, step through
-  the parts in the viewer with the arrow keys, or show all parts together (`A`).
+  the parts in the viewer with the arrow keys or the thumbnail panel, or show all parts
+  together (`A`).
 - Keyboard navigation in the grid with the arrow keys.
 - Tags survive files being moved or renamed outside the app (matched by content hash),
   and come back when a file is restored from the trash.
