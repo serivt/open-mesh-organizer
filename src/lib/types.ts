@@ -16,7 +16,11 @@ export interface FolderNode {
   children: FolderNode[];
 }
 
-export interface ModelQuery extends Filter {
+export interface ModelQuery extends Partial<Filter> {
+  /** Only the parts of this group. */
+  groupId?: number;
+  /** Groups shown in full while groups are collapsed. */
+  expanded?: number[];
   offset: number;
   limit: number;
 }
@@ -44,6 +48,37 @@ export interface ModelSummary {
   dims: [number, number, number] | null;
   hasThumb: boolean;
   tagIds: number[];
+  /** False for a part shown only because another part of its group matched. */
+  matched: boolean;
+  /** Set when the model is in a group with at least two parts on disk. */
+  group: GroupInfo | null;
+}
+
+export interface GroupInfo {
+  id: number;
+  name: string;
+  /** 1-based position among the group's parts, by name. */
+  index: number;
+  /** Parts on disk. */
+  size: number;
+  /** Parts in the current result; a collapsed group stands for all of them. */
+  inView: number;
+}
+
+/** Models that belong together, such as the parts of one print. */
+export interface Group {
+  id: number;
+  name: string;
+  /** Parts on disk. */
+  count: number;
+}
+
+/** Models that look like parts of one thing, offered for grouping. */
+export interface GroupSuggestion {
+  name: string;
+  dir: string;
+  fileIds: number[];
+  names: string[];
 }
 
 /** Anything whose tags can be edited: a model, or each model in a folder. */
@@ -56,6 +91,15 @@ export interface TagTarget {
 export interface TagEdit {
   targets: TagTarget[];
   label: string;
+  /** Offered when the models have group parts that are not included yet. */
+  expand?: { label: string; run: () => void };
+}
+
+/** An open group editor: which models and a name to start from. */
+export interface GroupEdit {
+  fileIds: number[];
+  label: string;
+  suggested: string;
 }
 
 export interface Tag {
@@ -94,6 +138,8 @@ export interface Filter extends Selection {
   /** `modified` is the modification time on disk. */
   sort: SortKey;
   descending: boolean;
+  /** Show each group as one stacked card. */
+  collapseGroups: boolean;
 }
 
 /** A context menu entry, or a divider. */
@@ -115,6 +161,11 @@ export interface ModelActions {
   reveal: (model: ModelSummary) => void;
   copyPath: (models: ModelSummary[]) => void;
   tag: (models: ModelSummary[]) => void;
+  /** Make a new group of the models, or add them to an existing one. */
+  group: (models: ModelSummary[]) => void;
+  removeFromGroup: (models: ModelSummary[]) => void;
+  renameGroup: (group: GroupInfo) => void;
+  dissolveGroup: (group: GroupInfo) => void;
   rename: (model: ModelSummary) => void;
   /** Resolves true if the models were moved to the trash. */
   trash: (models: ModelSummary[]) => Promise<boolean>;

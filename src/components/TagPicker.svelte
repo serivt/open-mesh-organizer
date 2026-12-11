@@ -12,9 +12,11 @@
     onchange: (fileIds: number[], add: number[], remove: number[]) => Promise<void>;
     oncreate: (name: string) => Promise<Tag>;
     onclose: () => void;
+    /** Offered when the models have group parts that are not included yet. */
+    expand?: { label: string; run: () => void };
   }
 
-  let { targets, label, tags, onchange, oncreate, onclose }: Props = $props();
+  let { targets, label, tags, onchange, oncreate, onclose, expand }: Props = $props();
 
   // Snapshot of the targets when the picker opened; edits are tracked locally.
   const initial = untrack(() => targets);
@@ -81,6 +83,9 @@
     <header>
       Tags for {label}
     </header>
+    {#if expand}
+      <button class="expand" onclick={expand.run}>+ {expand.label}</button>
+    {/if}
     <input bind:this={input} bind:value={query} placeholder="Filter or create a tag…" />
     <ul>
       {#each shown as tag (tag.id)}
@@ -177,6 +182,15 @@
 
   label:hover {
     background: var(--accent-soft);
+  }
+
+  .expand {
+    margin: 0 12px 8px;
+    padding: 0;
+    border: none;
+    color: var(--accent);
+    font-size: 12px;
+    text-align: left;
   }
 
   .create {

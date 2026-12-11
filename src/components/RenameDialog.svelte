@@ -1,21 +1,23 @@
 <script lang="ts">
   interface Props {
     name: string;
+    title?: string;
+    /** Select the name without its extension, as file managers do. */
+    keepExtension?: boolean;
     /** Rejects with a message when the name cannot be used. */
     onsubmit: (name: string) => Promise<void>;
     onclose: () => void;
   }
 
-  let { name, onsubmit, onclose }: Props = $props();
+  let { name, title = 'Rename file', keepExtension = true, onsubmit, onclose }: Props = $props();
 
   let input: HTMLInputElement;
   let error = $state<string | null>(null);
   let busy = $state(false);
 
-  // Select the name without its extension, as file managers do.
   $effect(() => {
     input.focus();
-    const dot = input.value.lastIndexOf('.');
+    const dot = keepExtension ? input.value.lastIndexOf('.') : -1;
     input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
   });
 
@@ -46,12 +48,12 @@
     class="dialog"
     role="dialog"
     aria-modal="true"
-    aria-label="Rename"
+    aria-label={title}
     tabindex="-1"
     onclick={(e) => e.stopPropagation()}
     {onkeydown}
   >
-    <header>Rename file</header>
+    <header>{title}</header>
     <input bind:this={input} value={name} spellcheck="false" autocomplete="off" />
     {#if error}<p class="error">{error}</p>{/if}
     <div class="buttons">

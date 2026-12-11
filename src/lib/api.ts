@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ask, open } from '@tauri-apps/plugin-dialog';
 import { isWindows } from './platform';
-import type { FolderNode, FormatCount, ModelPage, ModelQuery, Progress, Root, Tag, TagTarget } from './types';
+import type { FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Progress, Root, Tag, TagTarget } from './types';
 
 export const listRoots = () => invoke<Root[]>('list_roots');
 export const addRoot = (path: string) => invoke<Root>('add_root', { path });
@@ -33,6 +33,22 @@ export const renameTag = (id: number, name: string) => invoke<void>('rename_tag'
 export const deleteTag = (id: number) => invoke<void>('delete_tag', { id });
 export const setTags = (fileIds: number[], add: number[], remove: number[]) =>
   invoke<void>('set_tags', { fileIds, add, remove });
+
+export const listGroups = () => invoke<Group[]>('list_groups');
+export const createGroup = (name: string, fileIds: number[]) => invoke<Group>('create_group', { name, fileIds });
+export const addToGroup = (groupId: number, fileIds: number[]) =>
+  invoke<void>('add_to_group', { groupId, fileIds });
+export const removeFromGroup = (fileIds: number[]) => invoke<void>('remove_from_group', { fileIds });
+export const renameGroup = (id: number, name: string) => invoke<void>('rename_group', { id, name });
+export const deleteGroup = (id: number) => invoke<void>('delete_group', { id });
+/** Ungrouped models under a folder whose names share a stem. */
+export const groupSuggestions = (rootId: number, dir: string) =>
+  invoke<GroupSuggestion[]>('group_suggestions', { rootId, dir });
+/** Every part of these groups with its tags. */
+export const groupTagTargets = (groupIds: number[]) => invoke<TagTarget[]>('group_tag_targets', { groupIds });
+/** All parts of a group on disk, by name. */
+export const groupParts = async (groupId: number) =>
+  (await queryModels({ groupId, offset: 0, limit: 1000 })).items;
 
 export async function pickFolder(): Promise<string | null> {
   const picked = await open({ directory: true, multiple: false });
