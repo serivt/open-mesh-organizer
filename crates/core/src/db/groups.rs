@@ -3,7 +3,7 @@
 //! A model is in at most one group. A group is only shown while at least two of its
 //! parts are on disk; parts in the trash keep their group so a restore brings it back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{Transaction, params, params_from_iter};
 use serde::Serialize;
@@ -17,6 +17,8 @@ pub struct Group {
     pub name: String,
     /// Parts on disk.
     pub count: i64,
+    /// Stored name of the group's guide image.
+    pub image: Option<String>,
 }
 
 /// Models that look like parts of one thing, offered for grouping.
@@ -33,7 +35,7 @@ impl Db {
     /// Groups with at least two parts on disk, by name.
     pub fn groups(&self) -> Result<Vec<Group>> {
         let mut stmt = self.conn.prepare(
-            "SELECT g.id, g.name, count(f.id) FROM model_groups g
+            "SELECT g.id, g.name, count(f.id), g.image FROM model_groups g
              JOIN files f ON f.group_id = g.id AND f.status != 3
              GROUP BY g.id HAVING count(f.id) >= 2
              ORDER BY g.name COLLATE NOCASE",
@@ -43,6 +45,7 @@ impl Db {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 count: r.get(2)?,
+                image: r.get(3)?,
             })
         })?
         .collect()
@@ -65,6 +68,7 @@ impl Db {
             id,
             name,
             count: file_ids.len() as i64,
+            image: None,
         })
     }
 
@@ -102,6 +106,26 @@ impl Db {
         )?;
         reindex_members(&tx, &[id])?;
         tx.commit()
+    }
+
+    /// Sets or clears a group's guide image (a name from `ImageStore`).
+    pub fn set_group_image(&mut self, id: i64, image: Option<&str>) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE model_groups SET image = ?2 WHERE id = ?1",
+            params![id, image],
+        )?;
+        if changed == 0 {
+            return Err(user_error("the group no longer exists".into()));
+        }
+        Ok(())
+    }
+
+    /// Guide images some group still uses; the rest can be deleted.
+    pub fn group_images(&self) -> Result<HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT image FROM model_groups WHERE image IS NOT NULL")?;
+        stmt.query_map([], |r| r.get(0))?.collect()
     }
 
     /// Dissolves a group; its models stay, ungrouped.
@@ -463,6 +487,29 @@ mod tests {
         // Already grouped models are not suggested again.
         db.create_group("Dragon", &s[0].file_ids).unwrap();
         assert!(db.group_suggestions(root, "dragon").unwrap().is_empty());
+    }
+
+    #[test]
+    fn guide_images_are_kept_per_group() {
+        let mut db = Db::open_in_memory().unwrap();
+        let ids = library(&mut db, &["a.stl", "b.stl"]);
+        let g = db.create_group("Pair", &ids).unwrap();
+        db.set_group_image(g.id, Some("abc.png")).unwrap();
+        assert_eq!(db.groups().unwrap()[0].image.as_deref(), Some("abc.png"));
+        let page = db
+            .query_models(&ModelQuery {
+                limit: 5,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            page.items[0].group.as_ref().unwrap().image.as_deref(),
+            Some("abc.png")
+        );
+        assert_eq!(db.group_images().unwrap(), HashSet::from(["abc.png".to_string()]));
+        db.set_group_image(g.id, None).unwrap();
+        assert!(db.group_images().unwrap().is_empty());
+        assert!(db.set_group_image(999, None).is_err());
     }
 
     #[test]

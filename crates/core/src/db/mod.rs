@@ -21,7 +21,11 @@ pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
 
 /// Schema steps in order; `user_version` is how many have been applied.
-const MIGRATIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("migrate_2.sql")];
+const MIGRATIONS: [&str; 3] = [
+    include_str!("schema.sql"),
+    include_str!("migrate_2.sql"),
+    include_str!("migrate_3.sql"),
+];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +148,8 @@ pub struct GroupInfo {
     pub size: i64,
     /// Parts in the current result; a collapsed group stands for all of them.
     pub in_view: i64,
+    /// Stored name of the group's guide image.
+    pub image: Option<String>,
 }
 
 /// The minimum needed to edit the tags of many models at once.
@@ -537,7 +543,7 @@ impl Db {
                     (SELECT count(*) FROM files p WHERE p.group_id = f.group_id AND p.status != 3
                        AND (p.name COLLATE NOCASE < f.name COLLATE NOCASE
                             OR (p.name COLLATE NOCASE = f.name COLLATE NOCASE AND p.id < f.id))),
-                    s.in_view
+                    s.in_view, g.image
              FROM shown s JOIN files f ON f.id = s.id
              LEFT JOIN meshes m ON m.hash = f.hash
              LEFT JOIN model_groups g ON g.id = f.group_id
@@ -583,6 +589,7 @@ impl Db {
                             index: r.get::<_, i64>(19)? + 1,
                             size: group_size,
                             in_view: r.get(20)?,
+                            image: r.get(21)?,
                         }),
                         _ => None,
                     },
