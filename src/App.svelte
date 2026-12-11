@@ -399,14 +399,16 @@
     onsuggest={suggestGroups}
   >
     <FormatList {formats} active={formatFilter} ontoggle={toggleFormatFilter} />
-    <TagList
-      {tags}
-      active={tagFilter}
-      ontoggle={toggleTagFilter}
-      oncreate={(name) => mutate(() => api.createTag(name)).catch(() => {})}
-      onrename={(id, name) => mutate(() => api.renameTag(id, name)).catch(() => {})}
-      ondelete={deleteTag}
-    />
+    {#snippet bottom()}
+      <TagList
+        {tags}
+        active={tagFilter}
+        ontoggle={toggleTagFilter}
+        oncreate={(name) => mutate(() => api.createTag(name)).catch(() => {})}
+        onrename={(id, name) => mutate(() => api.renameTag(id, name)).catch(() => {})}
+        ondelete={deleteTag}
+      />
+    {/snippet}
   </Sidebar>
 
   <main>

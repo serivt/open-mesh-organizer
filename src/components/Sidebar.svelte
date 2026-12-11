@@ -23,6 +23,8 @@
     onsuggest: (rootId: number, dir: string, name: string) => void;
     /** Rendered below the folders (the tag list). */
     children?: Snippet;
+    /** Pinned below the rest with its own scroll (the tag list). */
+    bottom?: Snippet;
   }
 
   let {
@@ -38,6 +40,7 @@
     ongroup,
     onsuggest,
     children,
+    bottom,
   }: Props = $props();
 
   let menu = $state.raw<Menu | null>(null);
@@ -79,49 +82,54 @@
 </script>
 
 <aside>
-  <div class="section">
-    <span>Folders</span>
-    <button class="add" onclick={onadd} title="Add folder">+</button>
-  </div>
-
-  <button
-    class="row"
-    class:selected={selection.rootId === null}
-    onclick={() => onselect({ rootId: null, dir: null })}
-  >
-    <span class="name">All models</span>
-    <span class="size">{formatBytes(totalSize)}</span>
-    <span class="count">{total}</span>
-  </button>
-
-  {#each roots as root (root.id)}
-    <div class="root">
-      <button
-        class="row"
-        class:selected={selection.rootId === root.id && !selection.dir}
-        title={root.path}
-        onclick={() => onselect({ rootId: root.id, dir: null })}
-        oncontextmenu={(e) => folderMenu(e, root.id, rootNode(root), root)}
-      >
-        <span class="name">{baseName(root.path)}</span>
-        <span class="size">{formatBytes(trees[root.id]?.size ?? 0)}</span>
-        <span class="count">{trees[root.id]?.count ?? 0}</span>
-      </button>
-      {#if (trees[root.id]?.count ?? 0) > 0}
-        <button
-          class="tag"
-          title="Tag all {trees[root.id].count} models in this folder"
-          onclick={() => ontag(root.id, '', baseName(root.path))}>#</button
-        >
-      {/if}
-      <button class="remove" title="Remove folder from the library" onclick={() => onremove(root)}>×</button>
+  <div class="scroll">
+    <div class="section">
+      <span>Folders</span>
+      <button class="add" onclick={onadd} title="Add folder">+</button>
     </div>
-    {#if trees[root.id]}
-      <FolderTree nodes={trees[root.id].children} rootId={root.id} depth={1} {selection} {onselect} {ontag} onmenu={folderMenu} />
-    {/if}
-  {/each}
 
-  {@render children?.()}
+    <button
+      class="row"
+      class:selected={selection.rootId === null}
+      onclick={() => onselect({ rootId: null, dir: null })}
+    >
+      <span class="name">All models</span>
+      <span class="size">{formatBytes(totalSize)}</span>
+      <span class="count">{total}</span>
+    </button>
+
+    {#each roots as root (root.id)}
+      <div class="root">
+        <button
+          class="row"
+          class:selected={selection.rootId === root.id && !selection.dir}
+          title={root.path}
+          onclick={() => onselect({ rootId: root.id, dir: null })}
+          oncontextmenu={(e) => folderMenu(e, root.id, rootNode(root), root)}
+        >
+          <span class="name">{baseName(root.path)}</span>
+          <span class="size">{formatBytes(trees[root.id]?.size ?? 0)}</span>
+          <span class="count">{trees[root.id]?.count ?? 0}</span>
+        </button>
+        {#if (trees[root.id]?.count ?? 0) > 0}
+          <button
+            class="tag"
+            title="Tag all {trees[root.id].count} models in this folder"
+            onclick={() => ontag(root.id, '', baseName(root.path))}>#</button
+          >
+        {/if}
+        <button class="remove" title="Remove folder from the library" onclick={() => onremove(root)}>×</button>
+      </div>
+      {#if trees[root.id]}
+        <FolderTree nodes={trees[root.id].children} rootId={root.id} depth={1} {selection} {onselect} {ontag} onmenu={folderMenu} />
+      {/if}
+    {/each}
+
+    {@render children?.()}
+  </div>
+  {#if bottom}
+    <div class="bottom">{@render bottom()}</div>
+  {/if}
 </aside>
 
 {#if menu}
@@ -129,11 +137,29 @@
 {/if}
 
 <style>
+  /* Folders and tags each scroll on their own; a long tag list shrinks first. */
   aside {
-    overflow-y: auto;
-    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
     border-right: 1px solid var(--border);
     background: var(--panel);
+  }
+
+  .scroll {
+    flex: 0 1 auto;
+    min-height: 80px;
+    overflow-y: auto;
+    padding: 8px 8px 0;
+  }
+
+  .bottom {
+    flex: 0 3 auto;
+    min-height: 140px;
+    display: flex;
+    flex-direction: column;
+    padding: 0 8px 8px;
   }
 
   .section {
