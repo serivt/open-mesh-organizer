@@ -1,14 +1,17 @@
-name: CI
+name: Release
 
+# Runs only when a GitHub release is published: checks everything, builds Windows and
+# attaches the installer and the portable .exe to that release.
 on:
-  push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
+  release:
+    types: [published]
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,6 +27,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+
+      # Installer names come from tauri.conf.json, so a mismatched tag would ship
+      # files labelled with the wrong version.
+      - name: Check the tag matches the app version
+        if: runner.os == 'Linux'
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in tauri.conf.json"
+            exit 1
+          fi
 
       - name: Install Linux system libraries for Tauri
         if: runner.os == 'Linux'
@@ -62,11 +76,12 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
-  windows-bundle:
+  windows:
     name: Windows build
     needs: check
-    if: github.event_name != 'pull_request'
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
 
@@ -88,10 +103,13 @@ jobs:
         run: npm run tauri build -- --bundles nsis
 
       # The bare .exe runs without installing (WebView2 ships with Windows 10/11).
-      - uses: actions/upload-artifact@v7
-        with:
-          name: open-mesh-organizer-windows
-          path: |
-            target/release/open-mesh-organizer.exe
-            target/release/bundle/nsis/*.exe
-          if-no-files-found: error
+      - name: Attach to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir assets
+          cp target/release/open-mesh-organizer.exe "assets/open-mesh-organizer_${version}_x64-portable.exe"
+          cp target/release/bundle/nsis/*.exe "assets/open-mesh-organizer_${version}_x64-setup.exe"
+          gh release upload "$GITHUB_REF_NAME" assets/*.exe --clobber
