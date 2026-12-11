@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use omo_core::db::{
     Db, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Root, Tag, TagTarget,
 };
+use omo_core::images::{self, ImageStore};
 use omo_core::mesh::wire;
 use omo_core::scan::indexer::{Events, Indexer};
 use omo_core::thumbs::{ThumbCache, mime_type};
@@ -19,6 +20,15 @@ struct AppState {
     db: Mutex<Db>,
     indexer: Indexer,
     thumbs: ThumbCache,
+    images: ImageStore,
+}
+
+impl AppState {
+    /// Deletes guide images no group uses any more.
+    fn sweep_images(&self) -> CmdResult<()> {
+        let in_use = self.db.lock().map_err(err)?.group_images().map_err(err)?;
+        self.images.sweep(&in_use).map_err(err)
+    }
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -170,6 +180,31 @@ fn delete_group(state: State<AppState>, id: i64) -> CmdResult<()> {
     state.db.lock().map_err(err)?.delete_group(id).map_err(err)
 }
 
+/// Copies the chosen picture into the app's data and makes it the group's guide image.
+#[tauri::command(async)]
+fn set_group_image(state: State<AppState>, group_id: i64, path: String) -> CmdResult<String> {
+    let name = state.images.import(Path::new(&path))?;
+    state
+        .db
+        .lock()
+        .map_err(err)?
+        .set_group_image(group_id, Some(&name))
+        .map_err(err)?;
+    state.sweep_images()?;
+    Ok(name)
+}
+
+#[tauri::command(async)]
+fn remove_group_image(state: State<AppState>, group_id: i64) -> CmdResult<()> {
+    state
+        .db
+        .lock()
+        .map_err(err)?
+        .set_group_image(group_id, None)
+        .map_err(err)?;
+    state.sweep_images()
+}
+
 #[tauri::command(async)]
 fn group_suggestions(state: State<AppState>, root_id: i64, dir: String) -> CmdResult<Vec<GroupSuggestion>> {
     state
@@ -288,7 +323,8 @@ fn rescan(state: State<AppState>) {
 }
 
 /// Serves binary data over `omo://localhost/...` (`http://omo.localhost/...` on Windows):
-/// `thumb/{hash}` for thumbnails and `mesh/{file id}` for the viewer.
+/// `thumb/{hash}` for thumbnails, `image/{name}` for group guide images and
+/// `mesh/{file id}` for the viewer.
 fn serve(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     let response = if let Some(hash) = path.strip_prefix("/thumb/") {
@@ -296,6 +332,15 @@ fn serve(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
             Some(data) => Response::builder()
                 .header(header::CONTENT_TYPE, mime_type(&data))
                 // Content-addressed: a given URL never changes.
+                .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+                .body(data),
+            None => status(StatusCode::NOT_FOUND, ""),
+        }
+    } else if let Some(name) = path.strip_prefix("/image/") {
+        match state.images.read(name) {
+            Some(data) => Response::builder()
+                .header(header::CONTENT_TYPE, images::mime_type(name))
+                // Named by content hash: a given URL never changes.
                 .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
                 .body(data),
             None => status(StatusCode::NOT_FOUND, ""),
@@ -362,13 +407,17 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             let db_path = data_dir.join("index.sqlite");
             let thumbs = ThumbCache::new(&data_dir.join("thumbs"))?;
+            let images = ImageStore::new(&data_dir.join("images"))?;
             let events = Arc::new(TauriEvents(app.handle().clone()));
             let indexer = Indexer::start(&db_path, thumbs.clone(), events)?;
             app.manage(AppState {
                 db: Mutex::new(Db::open(&db_path)?),
                 indexer,
                 thumbs,
+                images,
             });
+            // Images of groups dissolved since the last run.
+            let _ = app.state::<AppState>().sweep_images();
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -406,7 +455,9 @@ pub fn run() {
             rename_group,
             delete_group,
             group_suggestions,
-            group_tag_targets
+            group_tag_targets,
+            set_group_image,
+            remove_group_image
         ])
         .run(tauri::generate_context!())
         .expect("error while running Open Mesh Organizer");
