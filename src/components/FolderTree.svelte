@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatBytes } from '../lib/format';
   import type { FolderNode, Selection } from '../lib/types';
   import FolderTree from './FolderTree.svelte';
 
@@ -41,6 +42,7 @@
         <span class="twisty"></span>
       {/if}
       <span class="name">{node.name}</span>
+      <span class="size">{formatBytes(node.size)}</span>
       <span class="count">{node.count}</span>
     </button>
     {#if node.count > 0}
@@ -80,7 +82,8 @@
     visibility: visible;
   }
 
-  .item:hover :global(.count) {
+  .item:hover :global(.count),
+  .item:hover :global(.size) {
     visibility: hidden;
   }
 

@@ -11,6 +11,8 @@ export interface FolderNode {
   path: string;
   /** Files in this folder and all its subfolders. */
   count: number;
+  /** Total size in bytes of those files. */
+  size: number;
   children: FolderNode[];
 }
 

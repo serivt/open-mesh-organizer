@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { formatBytes } from '../lib/format';
   import { revealLabel } from '../lib/platform';
   import type { FolderNode, Menu, MenuItem, Root, Selection } from '../lib/types';
   import ContextMenu from './ContextMenu.svelte';
@@ -30,6 +31,7 @@
     name: baseName(root.path),
     path: '',
     count: trees[root.id]?.count ?? 0,
+    size: trees[root.id]?.size ?? 0,
     children: [],
   });
 
@@ -50,6 +52,7 @@
   }
 
   const total = $derived(Object.values(trees).reduce((n, t) => n + t.count, 0));
+  const totalSize = $derived(Object.values(trees).reduce((n, t) => n + t.size, 0));
 </script>
 
 <aside>
@@ -64,6 +67,7 @@
     onclick={() => onselect({ rootId: null, dir: null })}
   >
     <span class="name">All models</span>
+    <span class="size">{formatBytes(totalSize)}</span>
     <span class="count">{total}</span>
   </button>
 
@@ -77,6 +81,7 @@
         oncontextmenu={(e) => folderMenu(e, root.id, rootNode(root), root)}
       >
         <span class="name">{baseName(root.path)}</span>
+        <span class="size">{formatBytes(trees[root.id]?.size ?? 0)}</span>
         <span class="count">{trees[root.id]?.count ?? 0}</span>
       </button>
       {#if (trees[root.id]?.count ?? 0) > 0}
@@ -164,7 +169,8 @@
     visibility: visible;
   }
 
-  .root:hover .count {
+  .root:hover .count,
+  .root:hover .size {
     visibility: hidden;
   }
 
@@ -192,9 +198,15 @@
     text-overflow: ellipsis;
   }
 
-  :global(aside .row .count) {
+  :global(aside .row .count),
+  :global(aside .row .size) {
     color: var(--muted);
     font-size: 11px;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  :global(aside .row .size) {
+    opacity: 0.75;
   }
 </style>

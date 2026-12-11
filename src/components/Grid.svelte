@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import * as api from '../lib/api';
+  import { formatBytes } from '../lib/format';
   import { isTrashKey, revealLabel, trashHint, trashName } from '../lib/platform';
   import ContextMenu from './ContextMenu.svelte';
   import TagChips from './TagChips.svelte';
@@ -233,11 +234,6 @@
   function formatDims(d: [number, number, number]) {
     return d.map((v) => (v < 10 ? v.toFixed(1) : Math.round(v).toString())).join(' × ') + ' mm';
   }
-
-  function formatBytes(n: number) {
-    if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
-    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  }
 </script>
 
 <svelte:window {onkeydown} />
@@ -292,7 +288,10 @@
               >
             </div>
             <div class="name">{m.name}</div>
-            <div class="meta">{m.dims ? formatDims(m.dims) : formatBytes(m.size)}</div>
+            <div class="meta">
+              <span class="dims">{m.dims ? formatDims(m.dims) : ''}</span>
+              <span class="bytes">{formatBytes(m.size)}</span>
+            </div>
             <!-- Always present so every cell has the same height. -->
             <div class="tags"><TagChips tagIds={m.tagIds} {tagsById} max={3} /></div>
           </button>
@@ -453,9 +452,23 @@
   }
 
   .meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    white-space: nowrap;
     color: var(--muted);
     font-size: 11px;
     font-variant-numeric: tabular-nums;
+  }
+
+  .dims {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .bytes {
+    flex: none;
   }
 
   @keyframes spin {
