@@ -37,8 +37,8 @@ A lightweight, local organizer and viewer for STL, 3MF and OBJ files for 3D prin
   name stems (`dragon_head`, `dragon_wing`). When one part matches a search or a tag,
   the whole group shows up, together. Stack each group into one card, step through
   the parts in the viewer with the arrow keys or the thumbnail panel, or show all parts
-  together (`A`). Give a group a guide image (a photo or render to follow when
-  assembling); the app keeps its own copy, so the original can move or go.
+  together (`A`). Give a group guide images (photos or renders to follow when
+  assembling); the app keeps its own copies, so the originals can move or go.
 - Keyboard navigation in the grid with the arrow keys.
 - Tags survive files being moved or renamed outside the app (matched by content hash),
   and come back when a file is restored from the trash.
