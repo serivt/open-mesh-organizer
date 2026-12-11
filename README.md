@@ -21,7 +21,8 @@ A lightweight, local organizer and viewer for STL, 3MF, OBJ and ChiTuBox project
   and ChiTuBox projects (`.ctp`: the models as oriented on the plate, with ChiTuBox's
   own preview, supports included, as the thumbnail).
 - 3D viewer (Space or double-click): rotate, zoom, pan, size in millimetres.
-  Large models load with a progress bar.
+  Large models load with a progress bar. ChiTuBox projects show their supports, which
+  the Supports checkbox (or `S`) hides.
 - Search by name, folder or tag (`/` or Cmd/Ctrl+F); typing part of a word is enough.
 - Tags: select models (Cmd/Ctrl-click for several) and press `T`, or use the `#` button
   next to a folder to tag everything in it, subfolders included. Click tags in the

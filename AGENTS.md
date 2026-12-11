@@ -34,7 +34,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
 - `crates/core` (`omo-core`): all logic, no Tauri dependency, so tests build fast.
   - `mesh/` STL (binary + ASCII, own parser) and 3MF (zip + streaming XML, Production
     extension components, units), OBJ (positions and faces only, Y-up turned Z-up) and
-    ChiTuBox `.ctp` projects (undocumented binary; layout notes in `mesh/ctp.rs`).
+    ChiTuBox `.ctp` projects (undocumented binary; layout notes in `mesh/ctp.rs`;
+    supports are built as cylinders and sent as a second block after the model).
     Everything is reduced to triangles in millimetres.
   - `mesh/wire.rs` binary format the viewer receives (32-byte header + f32 positions).
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).

@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- ChiTuBox project files (`.ctp`): viewer, sizes, and ChiTuBox's own preview as the thumbnail.
+- ChiTuBox project files (`.ctp`): viewer with supports (`S` hides them), sizes, and
+  ChiTuBox's own preview as the thumbnail.
 
 ## [0.2.0] - 2026-12-11
 
