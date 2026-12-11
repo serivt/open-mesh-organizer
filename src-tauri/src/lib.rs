@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use omo_core::db::{Db, FolderNode, ModelPage, ModelQuery, Root, Tag};
+use omo_core::db::{Db, FolderNode, ModelPage, ModelQuery, Root, Tag, TagTarget};
 use omo_core::mesh::wire;
 use omo_core::scan::indexer::{Events, Indexer};
 use omo_core::thumbs::{ThumbCache, mime_type};
@@ -80,6 +80,17 @@ fn query_models(state: State<AppState>, query: ModelQuery) -> CmdResult<ModelPag
 #[tauri::command(async)]
 fn list_tags(state: State<AppState>) -> CmdResult<Vec<Tag>> {
     state.db.lock().map_err(err)?.tags().map_err(err)
+}
+
+/// Every model in a folder (subfolders included) with its tags.
+#[tauri::command(async)]
+fn folder_tag_targets(state: State<AppState>, root_id: i64, dir: String) -> CmdResult<Vec<TagTarget>> {
+    let query = ModelQuery {
+        root_id: Some(root_id),
+        dir: Some(dir),
+        ..Default::default()
+    };
+    state.db.lock().map_err(err)?.tag_targets(&query).map_err(err)
 }
 
 #[tauri::command(async)]
@@ -212,6 +223,7 @@ pub fn run() {
             query_models,
             rescan,
             list_tags,
+            folder_tag_targets,
             create_tag,
             rename_tag,
             delete_tag,
