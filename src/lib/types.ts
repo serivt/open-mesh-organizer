@@ -36,6 +36,18 @@ export interface ModelSummary {
   tagIds: number[];
 }
 
+/** Anything whose tags can be edited: a model, or each model in a folder. */
+export interface TagTarget {
+  id: number;
+  tagIds: number[];
+}
+
+/** An open tag editor: what it edits and how to describe it. */
+export interface TagEdit {
+  targets: TagTarget[];
+  label: string;
+}
+
 export interface Tag {
   id: number;
   name: string;

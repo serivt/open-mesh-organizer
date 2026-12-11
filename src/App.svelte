@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import * as api from './lib/api';
-  import type { Filter, FolderNode, ModelSummary, Progress, Root, Selection, Tag } from './lib/types';
+  import type { Filter, FolderNode, ModelSummary, Progress, Root, Selection, Tag, TagEdit } from './lib/types';
   import Sidebar from './components/Sidebar.svelte';
   import Grid from './components/Grid.svelte';
   import TagList from './components/TagList.svelte';
@@ -13,7 +13,7 @@
   let progress = $state.raw<Progress | null>(null);
   let error = $state<string | null>(null);
   let viewing = $state.raw<ModelSummary | null>(null);
-  let tagging = $state.raw<ModelSummary[] | null>(null);
+  let tagging = $state.raw<TagEdit | null>(null);
   let tags = $state.raw<Tag[]>([]);
   let tagFilter = $state.raw<number[]>([]);
   /** What the search box shows; `searchText` follows it after a short pause. */
@@ -99,6 +99,18 @@
     if (ok) await tagAction(() => api.deleteTag(tag.id)).catch(() => {});
   }
 
+  function tagModels(models: ModelSummary[]) {
+    tagging = { targets: models, label: models.length === 1 ? models[0].name : `${models.length} models` };
+  }
+
+  async function tagFolder(rootId: number, dir: string, name: string) {
+    await run(async () => {
+      const targets = await api.folderTagTargets(rootId, dir);
+      if (targets.length === 0) return;
+      tagging = { targets, label: `${targets.length} model${targets.length === 1 ? '' : 's'} in ${name}` };
+    });
+  }
+
   function toggleTagFilter(id: number) {
     tagFilter = tagFilter.includes(id) ? tagFilter.filter((t) => t !== id) : [...tagFilter, id];
   }
@@ -163,7 +175,7 @@
     <button onclick={() => run(api.rescan)} disabled={roots.length === 0}>Rescan</button>
   </header>
 
-  <Sidebar {roots} {trees} {selection} onselect={(s) => (selection = s)} onadd={addFolder} onremove={removeFolder}>
+  <Sidebar {roots} {trees} {selection} onselect={(s) => (selection = s)} onadd={addFolder} onremove={removeFolder} ontag={tagFolder}>
     <TagList
       {tags}
       active={tagFilter}
@@ -187,7 +199,7 @@
         {version}
         active={viewing === null && tagging === null}
         onopen={(m) => (viewing = m)}
-        ontag={(models) => (tagging = models)}
+        ontag={tagModels}
       />
     {/if}
   </main>
@@ -195,7 +207,8 @@
 
 {#if tagging}
   <TagPicker
-    models={tagging}
+    targets={tagging.targets}
+    label={tagging.label}
     {tags}
     onchange={(fileIds, add, remove) => tagAction(() => api.setTags(fileIds, add, remove))}
     oncreate={(name) => tagAction(() => api.createTag(name))}

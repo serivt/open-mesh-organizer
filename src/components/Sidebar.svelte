@@ -10,11 +10,13 @@
     onselect: (s: Selection) => void;
     onadd: () => void;
     onremove: (root: Root) => void;
+    /** Tag every model in a folder, subfolders included ('' = whole root). */
+    ontag: (rootId: number, dir: string, name: string) => void;
     /** Rendered below the folders (the tag list). */
     children?: Snippet;
   }
 
-  let { roots, trees, selection, onselect, onadd, onremove, children }: Props = $props();
+  let { roots, trees, selection, onselect, onadd, onremove, ontag, children }: Props = $props();
 
   const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
   const total = $derived(Object.values(trees).reduce((n, t) => n + t.count, 0));
@@ -46,10 +48,17 @@
         <span class="name">{baseName(root.path)}</span>
         <span class="count">{trees[root.id]?.count ?? 0}</span>
       </button>
+      {#if (trees[root.id]?.count ?? 0) > 0}
+        <button
+          class="tag"
+          title="Tag all {trees[root.id].count} models in this folder"
+          onclick={() => ontag(root.id, '', baseName(root.path))}>#</button
+        >
+      {/if}
       <button class="remove" title="Remove folder from the library" onclick={() => onremove(root)}>×</button>
     </div>
     {#if trees[root.id]}
-      <FolderTree nodes={trees[root.id].children} rootId={root.id} depth={1} {selection} {onselect} />
+      <FolderTree nodes={trees[root.id].children} rootId={root.id} depth={1} {selection} {onselect} {ontag} />
     {/if}
   {/each}
 
@@ -100,7 +109,23 @@
     color: var(--muted);
   }
 
-  .root:hover .remove {
+  .tag {
+    position: absolute;
+    right: 26px;
+    top: 3px;
+    border: none;
+    padding: 0 6px;
+    font-weight: 700;
+    visibility: hidden;
+    color: var(--muted);
+  }
+
+  .tag:hover {
+    color: var(--accent);
+  }
+
+  .root:hover .remove,
+  .root:hover .tag {
     visibility: visible;
   }
 

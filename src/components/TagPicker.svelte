@@ -2,20 +2,22 @@
   import { untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { tagColor } from '../lib/tags';
-  import type { ModelSummary, Tag } from '../lib/types';
+  import type { Tag, TagTarget } from '../lib/types';
 
   interface Props {
-    models: ModelSummary[];
+    targets: TagTarget[];
+    /** What is being tagged, e.g. a model name or "40 models in Toys". */
+    label: string;
     tags: Tag[];
     onchange: (fileIds: number[], add: number[], remove: number[]) => Promise<void>;
     oncreate: (name: string) => Promise<Tag>;
     onclose: () => void;
   }
 
-  let { models, tags, onchange, oncreate, onclose }: Props = $props();
+  let { targets, label, tags, onchange, oncreate, onclose }: Props = $props();
 
-  // Snapshot of the models when the picker opened; edits are tracked locally.
-  const initial = untrack(() => models);
+  // Snapshot of the targets when the picker opened; edits are tracked locally.
+  const initial = untrack(() => targets);
   const fileIds = initial.map((m) => m.id);
   /** Tag id → how many of the models carry it; updated optimistically. */
   const assigned = new SvelteMap<number, number>();
@@ -77,7 +79,7 @@
     {onkeydown}
   >
     <header>
-      Tags for {models.length === 1 ? models[0].name : `${models.length} models`}
+      Tags for {label}
     </header>
     <input bind:this={input} bind:value={query} placeholder="Filter or create a tag…" />
     <ul>

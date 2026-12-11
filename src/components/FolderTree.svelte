@@ -8,42 +8,80 @@
     depth: number;
     selection: Selection;
     onselect: (s: Selection) => void;
+    /** Tag every model in a folder, subfolders included. */
+    ontag: (rootId: number, dir: string, name: string) => void;
   }
 
-  let { nodes, rootId, depth, selection, onselect }: Props = $props();
+  let { nodes, rootId, depth, selection, onselect, ontag }: Props = $props();
   let expanded = $state<Record<string, boolean>>({});
 </script>
 
 {#each nodes as node (node.path)}
   {@const open = expanded[node.path] ?? false}
-  <button
-    class="row"
-    class:selected={selection.rootId === rootId && selection.dir === node.path}
-    style:padding-left="{depth * 12 + 6}px"
-    onclick={() => onselect({ rootId, dir: node.path })}
-    ondblclick={() => (expanded[node.path] = !open)}
-  >
-    {#if node.children.length > 0}
-      <span
-        class="twisty"
-        role="presentation"
-        onclick={(e) => {
-          e.stopPropagation();
-          expanded[node.path] = !open;
-        }}>{open ? '▾' : '▸'}</span
+  <div class="item">
+    <button
+      class="row"
+      class:selected={selection.rootId === rootId && selection.dir === node.path}
+      style:padding-left="{depth * 12 + 6}px"
+      onclick={() => onselect({ rootId, dir: node.path })}
+      ondblclick={() => (expanded[node.path] = !open)}
+    >
+      {#if node.children.length > 0}
+        <span
+          class="twisty"
+          role="presentation"
+          onclick={(e) => {
+            e.stopPropagation();
+            expanded[node.path] = !open;
+          }}>{open ? '▾' : '▸'}</span
+        >
+      {:else}
+        <span class="twisty"></span>
+      {/if}
+      <span class="name">{node.name}</span>
+      <span class="count">{node.count}</span>
+    </button>
+    {#if node.count > 0}
+      <button
+        class="tag"
+        title="Tag all {node.count} models in this folder"
+        onclick={() => ontag(rootId, node.path, node.name)}>#</button
       >
-    {:else}
-      <span class="twisty"></span>
     {/if}
-    <span class="name">{node.name}</span>
-    <span class="count">{node.count}</span>
-  </button>
+  </div>
   {#if open}
-    <FolderTree nodes={node.children} {rootId} depth={depth + 1} {selection} {onselect} />
+    <FolderTree nodes={node.children} {rootId} depth={depth + 1} {selection} {onselect} {ontag} />
   {/if}
 {/each}
 
 <style>
+  .item {
+    position: relative;
+  }
+
+  .tag {
+    position: absolute;
+    right: 4px;
+    top: 3px;
+    border: none;
+    padding: 0 6px;
+    font-weight: 700;
+    color: var(--muted);
+    visibility: hidden;
+  }
+
+  .tag:hover {
+    color: var(--accent);
+  }
+
+  .item:hover .tag {
+    visibility: visible;
+  }
+
+  .item:hover :global(.count) {
+    visibility: hidden;
+  }
+
   .twisty {
     width: 10px;
     flex: none;
