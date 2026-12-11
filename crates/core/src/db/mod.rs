@@ -460,6 +460,22 @@ impl Db {
             .collect::<Result<_>>()?;
         Ok(build_tree(&counts))
     }
+
+    /// Absolute path and format of a file that is currently on disk.
+    pub fn file_location(&self, id: i64) -> Result<Option<(PathBuf, Format)>> {
+        self.conn
+            .query_row(
+                "SELECT r.path, f.rel_path, f.format FROM files f JOIN roots r ON r.id = f.root_id
+                 WHERE f.id = ?1 AND f.status != 3",
+                [id],
+                |r| {
+                    let path = PathBuf::from(r.get::<_, String>(0)?).join(r.get::<_, String>(1)?);
+                    Ok((path, r.get::<_, i64>(2)?))
+                },
+            )
+            .optional()
+            .map(|row| row.and_then(|(path, format)| Some((path, Format::from_i64(format)?))))
+    }
 }
 
 /// Moves the location of row `from` onto row `keep` and deletes `from`.
@@ -852,6 +868,21 @@ mod tests {
         );
         assert_eq!(toys.children[0].path, "toys/lego");
         assert_eq!(tree.children[1].name, "toys2");
+    }
+
+    #[test]
+    fn resolves_file_locations_of_present_files_only() {
+        let mut db = Db::open_in_memory().unwrap();
+        let root = db.add_root("/models").unwrap();
+        let jobs = scan(&mut db, &root, vec![found("toys/car.stl", 1)]);
+        let id = jobs[0].file_id;
+        assert_eq!(
+            db.file_location(id).unwrap(),
+            Some((PathBuf::from("/models/toys/car.stl"), Format::Stl))
+        );
+        scan(&mut db, &root, vec![]);
+        assert_eq!(db.file_location(id).unwrap(), None);
+        assert_eq!(db.file_location(999).unwrap(), None);
     }
 
     #[test]

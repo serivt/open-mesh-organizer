@@ -2,6 +2,7 @@
 
 pub mod stl;
 pub mod threemf;
+pub mod wire;
 
 use std::fmt;
 use std::path::Path;
