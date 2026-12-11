@@ -48,6 +48,32 @@
 
   let menu = $state.raw<Menu | null>(null);
 
+  /** Roots whose folders are hidden, remembered on this machine; storage may be unavailable. */
+  const COLLAPSED_KEY = 'omo.collapsedRoots';
+  let collapsed = $state.raw<Set<number>>(loadCollapsed());
+
+  function loadCollapsed(): Set<number> {
+    try {
+      const saved = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]');
+      if (Array.isArray(saved)) return new Set(saved.filter((id) => typeof id === 'number'));
+    } catch {
+      // Fall through to everything open.
+    }
+    return new Set();
+  }
+
+  function toggleRoot(id: number) {
+    const next = new Set(collapsed);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    collapsed = next;
+    try {
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
+    } catch {
+      // Not remembered, still applied.
+    }
+  }
+
   const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
   const rootNode = (root: Root): FolderNode => ({
     name: baseName(root.path),
@@ -117,8 +143,24 @@
           class:selected={selection.rootId === root.id && !selection.dir}
           title={root.path}
           onclick={() => onselect({ rootId: root.id, dir: null })}
+          ondblclick={() => toggleRoot(root.id)}
           oncontextmenu={(e) => folderMenu(e, root.id, rootNode(root), root)}
         >
+          {#if (trees[root.id]?.children.length ?? 0) > 0}
+            <span
+              class="twisty"
+              role="button"
+              tabindex="-1"
+              title={collapsed.has(root.id) ? 'Show folders' : 'Hide folders'}
+              onclick={(e) => {
+                e.stopPropagation();
+                toggleRoot(root.id);
+              }}
+              onkeydown={() => {}}>{collapsed.has(root.id) ? '▸' : '▾'}</span
+            >
+          {:else}
+            <span class="twisty"></span>
+          {/if}
           <span class="name">{baseName(root.path)}</span>
           <span class="size">{formatBytes(trees[root.id]?.size ?? 0)}</span>
           <span class="count">{trees[root.id]?.count ?? 0}</span>
@@ -132,7 +174,7 @@
         {/if}
         <button class="remove" title="Remove folder from the library" onclick={() => onremove(root)}>×</button>
       </div>
-      {#if trees[root.id]}
+      {#if trees[root.id] && !collapsed.has(root.id)}
         <FolderTree nodes={trees[root.id].children} rootId={root.id} depth={1} {selection} {onselect} {ontag} onmenu={folderMenu} />
       {/if}
     {/each}
@@ -198,6 +240,14 @@
 
   .root .row {
     font-weight: 600;
+  }
+
+  .twisty {
+    width: 10px;
+    flex: none;
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 400;
   }
 
   .star {
