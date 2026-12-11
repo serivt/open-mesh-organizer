@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Models inside `.zip` and `.7z` archives are indexed and viewed without extracting them.
+
 ### Fixed
 
 - Identical files indexed at the same time could end up without a thumbnail.

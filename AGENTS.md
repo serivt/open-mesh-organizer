@@ -12,8 +12,10 @@ It should open instantly and do a few things well.
   `trash_models`; nothing else may change user files.
 - No accounts, no cloud, no telemetry. Everything is local.
 - Apart from those actions, the app writes only its own SQLite index (`index.sqlite`),
-  the thumbnail cache (`thumbs/`) and copies of the guide images the user picks for
-  groups (`images/`, named by content hash), all in the app data directory
+  the thumbnail cache (`thumbs/`), copies of the guide images the user picks for
+  groups (`images/`, named by content hash) and copies of models taken out of archives
+  to open them in another program (`extracted/`, emptied at startup), all in the app
+  data directory
   (macOS: `~/Library/Application Support/io.github.serivt.open-mesh-organizer`).
 - One screen: folders and tags on the left, grid in the center, search on top.
   The viewer opens with Space or double-click.
@@ -24,7 +26,8 @@ It should open instantly and do a few things well.
 
 v1: thumbnail gallery of chosen folders, fast 3D viewer (rotate, zoom, size in mm),
 tags and search. Out of scope: slicing, mesh editing, print data, other formats
-(STEP, .lys, .chitubox zip projects, sliced files such as .ctb).
+(STEP, .lys, .chitubox zip projects, sliced files such as .ctb). Archives: `.zip` and
+`.7z` (no `.rar`: no pure-Rust reader; encrypted archives are not read).
 
 Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
 3) tags and search. All three are done; v1 polish and packaging come next.
@@ -41,6 +44,9 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` group guide images: imported (copied) by content hash, swept when unused.
+  - `archive.rs` models inside `.zip` and `.7z` archives: listed from the archive's
+    directory and read in place, never extracted to disk for indexing or viewing. In a
+    solid 7z, reading an entry decompresses everything before it in its block.
   - `db/` SQLite schema (`schema.sql`), migrations via `user_version`, queries.
   - `scan/` walk + diff (path, size, mtime), per-file processing, `indexer.rs`
     (coordinator thread, rayon pool with a memory budget, file watcher).
@@ -75,6 +81,13 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
   group is placed where its best-placed match sorts, with its other parts right after.
   A group is shown only while two or more parts are on disk; trashed parts keep their
   group, and explicit removals dissolve a group left with one part.
+- An archive is indexed as a folder: a model inside has the index path
+  `pack.zip/inner/model.stl` and `files.entry = 'inner/model.stl'`. Its size is the
+  uncompressed size and its mtime the archive's, so any change to the archive rechecks
+  every model in it. `Db::file_location` returns a `Location` (archive path + entry);
+  read models through `Location::read`, never `fs::read` on the path. Models inside
+  archives cannot be renamed or trashed (`editable_path` refuses); opening them in
+  another program extracts a copy (`openable_path`).
 - Schema changes are new numbered files in `db/` added to `MIGRATIONS`; `schema.sql`
   (version 1) never changes.
 - Renames and trashing update the row right away (`file_renamed`, `file_trashed`) instead
