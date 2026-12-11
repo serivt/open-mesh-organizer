@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Sort the grid by name, size or date modified.
 - OBJ support: thumbnails, viewer, search and format filter.
+- Groups for models that belong together: a match shows the whole group, together.
+- Group suggestions from shared name stems, and grouping a whole folder.
+- Stack groups into one card; step through parts or show them all in the viewer.
+- Tag all parts of a group at once.
 
 ### Changed
 

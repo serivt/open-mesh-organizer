@@ -32,6 +32,11 @@ A lightweight, local organizer and viewer for STL, 3MF and OBJ files for 3D prin
   search.
 - File size on every model and the total size of each folder in the sidebar.
 - Sort by name, size or date modified (above the grid); the choice is remembered.
+- Groups for models that belong together, such as the parts of one print: select them
+  and press Cmd/Ctrl+G, group a whole folder, or let the app suggest groups from shared
+  name stems (`dragon_head`, `dragon_wing`). When one part matches a search or a tag,
+  the whole group shows up, together. Stack each group into one card, step through
+  the parts in the viewer with the arrow keys, or show all parts together (`A`).
 - Keyboard navigation in the grid with the arrow keys.
 - Tags survive files being moved or renamed outside the app (matched by content hash),
   and come back when a file is restored from the trash.
