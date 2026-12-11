@@ -1,5 +1,6 @@
 //! Mesh parsing. Every format is reduced to a stream of triangles in millimetres.
 
+pub mod obj;
 pub mod stl;
 pub mod threemf;
 pub mod wire;
@@ -107,15 +108,20 @@ impl Bounds {
 pub enum Format {
     Stl = 1,
     ThreeMf = 2,
+    Obj = 3,
 }
 
 impl Format {
+    pub const ALL: [Format; 3] = [Format::Stl, Format::ThreeMf, Format::Obj];
+
     pub fn from_path(path: &Path) -> Option<Format> {
         let ext = path.extension()?.to_str()?;
         if ext.eq_ignore_ascii_case("stl") {
             Some(Format::Stl)
         } else if ext.eq_ignore_ascii_case("3mf") {
             Some(Format::ThreeMf)
+        } else if ext.eq_ignore_ascii_case("obj") {
+            Some(Format::Obj)
         } else {
             None
         }
@@ -125,6 +131,7 @@ impl Format {
         match v {
             1 => Some(Format::Stl),
             2 => Some(Format::ThreeMf),
+            3 => Some(Format::Obj),
             _ => None,
         }
     }
@@ -134,13 +141,12 @@ impl Format {
         match self {
             Format::Stl => "stl",
             Format::ThreeMf => "3mf",
+            Format::Obj => "obj",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Format> {
-        [Format::Stl, Format::ThreeMf]
-            .into_iter()
-            .find(|f| f.name() == name)
+        Format::ALL.into_iter().find(|f| f.name() == name)
     }
 }
 
@@ -195,7 +201,8 @@ mod tests {
     fn format_from_extension_is_case_insensitive() {
         assert_eq!(Format::from_path(Path::new("a/b.STL")), Some(Format::Stl));
         assert_eq!(Format::from_path(Path::new("x.3Mf")), Some(Format::ThreeMf));
-        assert_eq!(Format::from_path(Path::new("x.obj")), None);
+        assert_eq!(Format::from_path(Path::new("x.OBJ")), Some(Format::Obj));
+        assert_eq!(Format::from_path(Path::new("x.step")), None);
         assert_eq!(Format::from_path(Path::new("stl")), None);
     }
 }
