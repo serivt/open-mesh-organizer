@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
 use crate::mesh::Format;
@@ -72,11 +73,15 @@ pub struct Root {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ModelQuery {
     pub root_id: Option<i64>,
     /// Folder relative to the root; includes subfolders.
     pub dir: Option<String>,
+    /// Words matched against name, folder and tag names; all must match.
+    pub text: Option<String>,
+    /// Models must carry every one of these tags.
+    pub tag_ids: Vec<i64>,
     pub offset: i64,
     pub limit: i64,
 }
@@ -97,6 +102,16 @@ pub struct ModelSummary {
     /// Bounding box size in millimetres.
     pub dims: Option<[f64; 3]>,
     pub has_thumb: bool,
+    pub tag_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tag {
+    pub id: i64,
+    pub name: String,
+    /// Models currently on disk that carry the tag.
+    pub count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -396,59 +411,137 @@ impl Db {
     // Queries
 
     pub fn query_models(&self, q: &ModelQuery) -> Result<ModelPage> {
-        let dir = q.dir.as_deref().filter(|d| !d.is_empty());
-        const FILTER: &str = "f.status != 3
-            AND (?1 IS NULL OR f.root_id = ?1)
-            AND (?2 IS NULL OR f.dir = ?2 OR substr(f.dir, 1, length(?2) + 1) = ?2 || '/')";
-
+        let (filter, args) = model_filter(q);
         let total = self.conn.query_row(
-            &format!("SELECT count(*) FROM files f WHERE {FILTER}"),
-            params![q.root_id, dir],
+            &format!("SELECT count(*) FROM files f WHERE {filter}"),
+            params_from_iter(&args),
             |r| r.get(0),
         )?;
 
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT f.id, f.root_id, f.name, f.rel_path, f.format, f.size, lower(hex(f.hash)),
-                    f.status, f.error, m.triangles, m.size_x, m.size_y, m.size_z, m.thumb
+                    f.status, f.error, m.triangles, m.size_x, m.size_y, m.size_z, m.thumb,
+                    (SELECT group_concat(tag_id) FROM file_tags WHERE file_id = f.id)
              FROM files f LEFT JOIN meshes m ON m.hash = f.hash
-             WHERE {FILTER}
+             WHERE {filter}
              ORDER BY f.name COLLATE NOCASE, f.id
-             LIMIT ?3 OFFSET ?4"
+             LIMIT {} OFFSET {}",
+            q.limit.clamp(0, 1000),
+            q.offset.max(0)
         ))?;
         let items = stmt
-            .query_map(
-                params![q.root_id, dir, q.limit.clamp(0, 1000), q.offset.max(0)],
-                |r| {
-                    let triangles: Option<i64> = r.get(9)?;
-                    let thumb: Option<i64> = r.get(13)?;
-                    Ok(ModelSummary {
-                        id: r.get(0)?,
-                        root_id: r.get(1)?,
-                        name: r.get(2)?,
-                        rel_path: r.get(3)?,
-                        format: match Format::from_i64(r.get(4)?) {
-                            Some(Format::ThreeMf) => "3mf",
-                            _ => "stl",
-                        },
-                        size: r.get(5)?,
-                        hash: r.get::<_, Option<String>>(6)?.filter(|h| !h.is_empty()),
-                        status: match Status::from_i64(r.get(7)?) {
-                            Status::Ok => "ok",
-                            Status::Error => "error",
-                            _ => "pending",
-                        },
-                        error: r.get(8)?,
-                        triangles,
-                        dims: match triangles {
-                            Some(_) => Some([r.get(10)?, r.get(11)?, r.get(12)?]),
-                            None => None,
-                        },
-                        has_thumb: matches!(thumb, Some(1 | 2)),
-                    })
-                },
-            )?
+            .query_map(params_from_iter(&args), |r| {
+                let triangles: Option<i64> = r.get(9)?;
+                let thumb: Option<i64> = r.get(13)?;
+                let tag_ids: Option<String> = r.get(14)?;
+                Ok(ModelSummary {
+                    id: r.get(0)?,
+                    root_id: r.get(1)?,
+                    name: r.get(2)?,
+                    rel_path: r.get(3)?,
+                    format: match Format::from_i64(r.get(4)?) {
+                        Some(Format::ThreeMf) => "3mf",
+                        _ => "stl",
+                    },
+                    size: r.get(5)?,
+                    hash: r.get::<_, Option<String>>(6)?.filter(|h| !h.is_empty()),
+                    status: match Status::from_i64(r.get(7)?) {
+                        Status::Ok => "ok",
+                        Status::Error => "error",
+                        _ => "pending",
+                    },
+                    error: r.get(8)?,
+                    triangles,
+                    dims: match triangles {
+                        Some(_) => Some([r.get(10)?, r.get(11)?, r.get(12)?]),
+                        None => None,
+                    },
+                    has_thumb: matches!(thumb, Some(1 | 2)),
+                    tag_ids: tag_ids
+                        .map(|s| s.split(',').filter_map(|id| id.parse().ok()).collect())
+                        .unwrap_or_default(),
+                })
+            })?
             .collect::<Result<Vec<_>>>()?;
         Ok(ModelPage { total, items })
+    }
+
+    // Tags
+
+    pub fn tags(&self) -> Result<Vec<Tag>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, t.name,
+                    (SELECT count(*) FROM file_tags ft JOIN files f ON f.id = ft.file_id
+                     WHERE ft.tag_id = t.id AND f.status != 3)
+             FROM tags t ORDER BY t.name COLLATE NOCASE",
+        )?;
+        stmt.query_map([], |r| {
+            Ok(Tag {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                count: r.get(2)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// Returns the existing tag if one with the same name (ignoring case) exists.
+    pub fn create_tag(&self, name: &str) -> Result<Tag> {
+        let name = tag_name(name)?;
+        self.conn
+            .execute("INSERT OR IGNORE INTO tags (name) VALUES (?1)", [&name])?;
+        let id: i64 = self
+            .conn
+            .query_row("SELECT id FROM tags WHERE name = ?1", [&name], |r| r.get(0))?;
+        self.tags()?
+            .into_iter()
+            .find(|t| t.id == id)
+            .ok_or(Error::QueryReturnedNoRows)
+    }
+
+    pub fn rename_tag(&mut self, id: i64, name: &str) -> Result<()> {
+        let name = tag_name(name)?;
+        let tx = self.conn.transaction()?;
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tags WHERE name = ?1 AND id != ?2)",
+            params![name, id],
+            |r| r.get(0),
+        )?;
+        if taken {
+            return Err(user_error(format!("a tag named \"{name}\" already exists")));
+        }
+        tx.execute("UPDATE tags SET name = ?2 WHERE id = ?1", params![id, name])?;
+        let files = tagged_files(&tx, id)?;
+        reindex(&tx, &files)?;
+        tx.commit()
+    }
+
+    pub fn delete_tag(&mut self, id: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let files = tagged_files(&tx, id)?;
+        tx.execute("DELETE FROM tags WHERE id = ?1", [id])?;
+        reindex(&tx, &files)?;
+        tx.commit()
+    }
+
+    /// Adds and removes tags on several models at once.
+    pub fn set_tags(&mut self, file_ids: &[i64], add: &[i64], remove: &[i64]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut insert =
+                tx.prepare("INSERT OR IGNORE INTO file_tags (file_id, tag_id) VALUES (?1, ?2)")?;
+            let mut delete = tx.prepare("DELETE FROM file_tags WHERE file_id = ?1 AND tag_id = ?2")?;
+            for file in file_ids {
+                for tag in add {
+                    insert.execute([file, tag])?;
+                }
+                for tag in remove {
+                    delete.execute([file, tag])?;
+                }
+            }
+        }
+        reindex(&tx, file_ids)?;
+        tx.commit()
     }
 
     pub fn folder_tree(&self, root_id: i64) -> Result<FolderNode> {
@@ -526,14 +619,94 @@ fn merge_into(tx: &Transaction, keep: i64, from: i64) -> Result<()> {
     index_search(tx, keep)
 }
 
+/// WHERE clause and its arguments for a model query.
+fn model_filter(q: &ModelQuery) -> (String, Vec<Value>) {
+    let mut sql = vec!["f.status != 3".to_string()];
+    let mut args: Vec<Value> = Vec::new();
+
+    if let Some(root) = q.root_id {
+        sql.push("f.root_id = ?".into());
+        args.push(root.into());
+    }
+    if let Some(dir) = q.dir.as_deref().filter(|d| !d.is_empty()) {
+        sql.push("(f.dir = ? OR substr(f.dir, 1, length(?) + 1) = ? || '/')".into());
+        args.extend([dir, dir, dir].map(|d| Value::Text(d.into())));
+    }
+
+    // The trigram index needs at least three characters; shorter words use LIKE.
+    let words: Vec<&str> = q.text.as_deref().unwrap_or("").split_whitespace().collect();
+    let (long, short): (Vec<&str>, Vec<&str>) = words.into_iter().partition(|w| w.chars().count() >= 3);
+    if !long.is_empty() {
+        let fts = long
+            .iter()
+            .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        sql.push("f.id IN (SELECT rowid FROM search WHERE search MATCH ?)".into());
+        args.push(fts.into());
+    }
+    for word in short {
+        sql.push(
+            "(f.name LIKE ? ESCAPE '\\' OR f.dir LIKE ? ESCAPE '\\' OR EXISTS (
+               SELECT 1 FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
+               WHERE ft.file_id = f.id AND t.name LIKE ? ESCAPE '\\'))"
+                .into(),
+        );
+        let escaped = word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let pattern = format!("%{escaped}%");
+        args.extend([0, 1, 2].map(|_| Value::Text(pattern.clone())));
+    }
+
+    let mut tags = q.tag_ids.clone();
+    tags.sort_unstable();
+    tags.dedup();
+    if !tags.is_empty() {
+        let placeholders = vec!["?"; tags.len()].join(", ");
+        sql.push(format!(
+            "f.id IN (SELECT file_id FROM file_tags WHERE tag_id IN ({placeholders})
+                      GROUP BY file_id HAVING count(*) = {})",
+            tags.len()
+        ));
+        args.extend(tags.into_iter().map(Value::from));
+    }
+    (sql.join(" AND "), args)
+}
+
+fn tag_name(name: &str) -> Result<String> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    match name.chars().count() {
+        0 => Err(user_error("tag name is empty".into())),
+        65.. => Err(user_error("tag name is longer than 64 characters".into())),
+        _ => Ok(name),
+    }
+}
+
+fn tagged_files(tx: &Transaction, tag_id: i64) -> Result<Vec<i64>> {
+    let mut stmt = tx.prepare("SELECT file_id FROM file_tags WHERE tag_id = ?1")?;
+    stmt.query_map([tag_id], |r| r.get(0))?.collect()
+}
+
+fn reindex(tx: &Transaction, file_ids: &[i64]) -> Result<()> {
+    file_ids.iter().try_for_each(|id| index_search(tx, *id))
+}
+
+/// An error whose message is meant for the user.
+fn user_error(msg: String) -> Error {
+    Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+        Some(msg),
+    )
+}
+
 /// (Re)writes the full-text row of a file from its current name, folder and tags.
+/// Missing files have no row, so they never show up in searches.
 fn index_search(tx: &Transaction, id: i64) -> Result<()> {
     tx.execute(
         "INSERT OR REPLACE INTO search (rowid, name, dir, tags)
          SELECT f.id, f.name, f.dir,
                 coalesce((SELECT group_concat(t.name, ' ') FROM file_tags ft
                           JOIN tags t ON t.id = ft.tag_id WHERE ft.file_id = f.id), '')
-         FROM files f WHERE f.id = ?1",
+         FROM files f WHERE f.id = ?1 AND f.status != 3",
         [id],
     )?;
     Ok(())
@@ -836,8 +1009,8 @@ mod tests {
             let q = ModelQuery {
                 root_id: Some(root.id),
                 dir: Some(dir.into()),
-                offset: 0,
                 limit: 50,
+                ..Default::default()
             };
             db.query_models(&q)
                 .unwrap()
@@ -883,6 +1056,149 @@ mod tests {
         scan(&mut db, &root, vec![]);
         assert_eq!(db.file_location(id).unwrap(), None);
         assert_eq!(db.file_location(999).unwrap(), None);
+    }
+
+    fn library(db: &mut Db) -> HashMap<&'static str, i64> {
+        let root = db.add_root("/lib").unwrap();
+        let jobs = scan(
+            db,
+            &root,
+            vec![
+                found("toys/Dragon_v2.stl", 1),
+                found("toys/benchy.stl", 2),
+                found("home/vase 50%.stl", 3),
+                found("home/hook.stl", 4),
+            ],
+        );
+        finish(db, &jobs, |j| j.size as u8);
+        jobs.iter()
+            .map(|j| {
+                let name = j.path.file_stem().unwrap().to_str().unwrap();
+                let key = ["Dragon_v2", "benchy", "vase 50%", "hook"]
+                    .into_iter()
+                    .find(|k| *k == name)
+                    .unwrap();
+                (key, j.file_id)
+            })
+            .collect()
+    }
+
+    fn find(db: &Db, text: &str, tag_ids: &[i64]) -> Vec<String> {
+        let q = ModelQuery {
+            text: Some(text.into()),
+            tag_ids: tag_ids.to_vec(),
+            limit: 50,
+            ..Default::default()
+        };
+        let page = db.query_models(&q).unwrap();
+        assert_eq!(page.total as usize, page.items.len());
+        page.items.into_iter().map(|m| m.name).collect()
+    }
+
+    #[test]
+    fn text_search_matches_names_folders_and_tags() {
+        let mut db = Db::open_in_memory().unwrap();
+        let ids = library(&mut db);
+        assert_eq!(find(&db, "drag", &[]), ["Dragon_v2.stl"]);
+        assert_eq!(find(&db, "DRAGON", &[]), ["Dragon_v2.stl"], "case-insensitive");
+        assert_eq!(find(&db, "agon", &[]), ["Dragon_v2.stl"], "substring");
+        assert_eq!(find(&db, "toys", &[]), ["benchy.stl", "Dragon_v2.stl"], "folder");
+        assert_eq!(
+            find(&db, "toys bench", &[]),
+            ["benchy.stl"],
+            "all words must match"
+        );
+        assert_eq!(find(&db, "v2", &[]), ["Dragon_v2.stl"], "short words use LIKE");
+        assert_eq!(
+            find(&db, "%", &[]),
+            ["vase 50%.stl"],
+            "LIKE wildcards are literal"
+        );
+        assert_eq!(find(&db, "\"quoted\"", &[]), Vec::<String>::new());
+        assert_eq!(find(&db, "   ", &[]).len(), 4, "blank text matches everything");
+
+        let tag = db.create_tag("Gifts").unwrap();
+        db.set_tags(&[ids["hook"]], &[tag.id], &[]).unwrap();
+        assert_eq!(find(&db, "gift", &[]), ["hook.stl"]);
+        assert_eq!(find(&db, "gi", &[]), ["hook.stl"], "short words also match tags");
+    }
+
+    #[test]
+    fn tag_filter_requires_every_tag() {
+        let mut db = Db::open_in_memory().unwrap();
+        let ids = library(&mut db);
+        let red = db.create_tag("red").unwrap().id;
+        let big = db.create_tag("big").unwrap().id;
+        db.set_tags(&[ids["Dragon_v2"], ids["benchy"]], &[red], &[])
+            .unwrap();
+        db.set_tags(&[ids["Dragon_v2"], ids["hook"]], &[big], &[])
+            .unwrap();
+
+        assert_eq!(find(&db, "", &[red]), ["benchy.stl", "Dragon_v2.stl"]);
+        assert_eq!(find(&db, "", &[red, big]), ["Dragon_v2.stl"]);
+        assert_eq!(
+            find(&db, "", &[red, red]),
+            ["benchy.stl", "Dragon_v2.stl"],
+            "duplicates ignored"
+        );
+        assert_eq!(find(&db, "bench", &[big]), Vec::<String>::new());
+
+        let dragon = all(&db).into_iter().find(|m| m.id == ids["Dragon_v2"]).unwrap();
+        let mut tag_ids = dragon.tag_ids;
+        tag_ids.sort_unstable();
+        assert_eq!(tag_ids, [red, big]);
+    }
+
+    #[test]
+    fn tags_can_be_created_renamed_and_deleted() {
+        let mut db = Db::open_in_memory().unwrap();
+        let ids = library(&mut db);
+        let tag = db.create_tag("  Space   ships ").unwrap();
+        assert_eq!((tag.name.as_str(), tag.count), ("Space ships", 0));
+        assert_eq!(
+            db.create_tag("space ships").unwrap().id,
+            tag.id,
+            "names are case-insensitive"
+        );
+        assert!(db.create_tag("   ").is_err());
+        assert!(db.create_tag(&"x".repeat(65)).is_err());
+
+        db.set_tags(&[ids["benchy"], ids["hook"]], &[tag.id], &[])
+            .unwrap();
+        assert_eq!(db.tags().unwrap()[0].count, 2);
+        db.set_tags(&[ids["hook"]], &[], &[tag.id]).unwrap();
+        assert_eq!(db.tags().unwrap()[0].count, 1);
+
+        db.rename_tag(tag.id, "Boats").unwrap();
+        assert_eq!(
+            find(&db, "boats", &[]),
+            ["benchy.stl"],
+            "renaming reindexes search"
+        );
+        assert!(find(&db, "ships", &[]).is_empty());
+        let other = db.create_tag("Other").unwrap();
+        let err = db.rename_tag(other.id, "boats").unwrap_err();
+        assert_eq!(err.to_string(), "a tag named \"boats\" already exists");
+
+        db.delete_tag(tag.id).unwrap();
+        assert!(find(&db, "boats", &[]).is_empty());
+        assert_eq!(db.tags().unwrap().len(), 1);
+        assert!(all(&db).iter().all(|m| m.tag_ids.is_empty()));
+    }
+
+    #[test]
+    fn tag_counts_and_search_skip_missing_files() {
+        let mut db = Db::open_in_memory().unwrap();
+        let root = db.add_root("/r").unwrap();
+        let jobs = scan(&mut db, &root, vec![found("gone.stl", 1)]);
+        finish(&mut db, &jobs, |_| 1);
+        let tag = db.create_tag("keep").unwrap();
+        db.set_tags(&[jobs[0].file_id], &[tag.id], &[]).unwrap();
+        scan(&mut db, &root, vec![]);
+        assert_eq!(db.tags().unwrap()[0].count, 0);
+        // Renaming reindexes tagged files; the missing one must stay out of search.
+        db.rename_tag(tag.id, "kept").unwrap();
+        assert!(search(&db, "kept").is_empty());
     }
 
     #[test]
