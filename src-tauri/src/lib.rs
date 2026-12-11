@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use omo_core::db::{
-    Db, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Root, Tag, TagTarget,
+    App, Db, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Root, Tag, TagTarget,
 };
 use omo_core::images::{self, ImageStore};
 use omo_core::mesh::wire;
@@ -14,6 +14,7 @@ use omo_core::thumbs::{ThumbCache, mime_type};
 use serde::Serialize;
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
 
 struct AppState {
     /// Connection for commands; the indexer owns its own writer.
@@ -274,6 +275,65 @@ fn open_model(state: State<AppState>, id: i64) -> CmdResult<()> {
     tauri_plugin_opener::open_path(model_path(&state, id)?, None::<&str>).map_err(err)
 }
 
+#[tauri::command(async)]
+fn list_apps(state: State<AppState>) -> CmdResult<Vec<App>> {
+    state.db.lock().map_err(err)?.apps().map_err(err)
+}
+
+/// Asks for a program with the native picker and saves it; `None` if cancelled.
+/// The path never comes from the page, so it cannot choose what gets run.
+#[tauri::command(async)]
+fn add_app(app: AppHandle, state: State<AppState>) -> CmdResult<Option<App>> {
+    let mut picker = app.dialog().file().set_title("Choose an app to open models with");
+    picker = if cfg!(target_os = "macos") {
+        picker
+            .add_filter("Applications", &["app"])
+            .set_directory("/Applications")
+    } else if cfg!(windows) {
+        picker.add_filter("Programs", &["exe"])
+    } else {
+        picker
+    };
+    let Some(picked) = picker.blocking_pick_file() else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(err)?;
+    let valid = if cfg!(target_os = "macos") {
+        path.extension().is_some_and(|e| e == "app") && path.is_dir()
+    } else {
+        path.is_file()
+    };
+    if !valid {
+        return Err("that is not an app".into());
+    }
+    state
+        .db
+        .lock()
+        .map_err(err)?
+        .add_app(&path)
+        .map(Some)
+        .map_err(err)
+}
+
+#[tauri::command(async)]
+fn remove_app(state: State<AppState>, id: i64) -> CmdResult<()> {
+    state.db.lock().map_err(err)?.remove_app(id).map_err(err)
+}
+
+/// Opens models with a saved program.
+#[tauri::command(async)]
+fn open_with(state: State<AppState>, app_id: i64, ids: Vec<i64>) -> CmdResult<()> {
+    let program = state.db.lock().map_err(err)?.app(app_id).map_err(err)?;
+    let program = program.ok_or("app not found")?;
+    if !Path::new(&program.path).exists() {
+        return Err(format!("{} is no longer at {}", program.name, program.path));
+    }
+    for id in ids {
+        tauri_plugin_opener::open_path(model_path(&state, id)?, Some(&program.path)).map_err(err)?;
+    }
+    Ok(())
+}
+
 /// Shows a model in Finder, Explorer or the file manager.
 #[tauri::command(async)]
 fn reveal_model(state: State<AppState>, id: i64) -> CmdResult<()> {
@@ -455,6 +515,10 @@ pub fn run() {
             rescan_root,
             open_model,
             reveal_model,
+            list_apps,
+            add_app,
+            remove_app,
+            open_with,
             reveal_folder,
             rename_model,
             trash_models,

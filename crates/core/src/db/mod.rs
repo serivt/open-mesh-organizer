@@ -14,19 +14,22 @@ use crate::scan::diff::{Diff, Known};
 use crate::scan::walk::split;
 use crate::scan::{Job, JobResult};
 
+mod apps;
 mod groups;
+pub use apps::App;
 pub use groups::{Group, GroupSuggestion};
 
 pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
 
 /// Schema steps in order; `user_version` is how many have been applied.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("schema.sql"),
     include_str!("migrate_2.sql"),
     include_str!("migrate_3.sql"),
     include_str!("migrate_4.sql"),
     include_str!("migrate_5.sql"),
+    include_str!("migrate_6.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
