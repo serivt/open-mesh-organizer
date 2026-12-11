@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use omo_core::db::{Db, FolderNode, ModelPage, ModelQuery, Root};
+use omo_core::mesh::wire;
 use omo_core::scan::indexer::{Events, Indexer};
 use omo_core::thumbs::{ThumbCache, mime_type};
 use serde::Serialize;
@@ -81,21 +82,65 @@ fn rescan(state: State<AppState>) {
     state.indexer.scan_all();
 }
 
-/// `omo://localhost/thumb/{hash}` (`http://omo.localhost/...` on Windows).
+/// Serves binary data over `omo://localhost/...` (`http://omo.localhost/...` on Windows):
+/// `thumb/{hash}` for thumbnails and `mesh/{file id}` for the viewer.
 fn serve(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
-    let found = path
-        .strip_prefix("/thumb/")
-        .and_then(|hash| state.thumbs.read(hash));
-    match found {
-        Some(data) => Response::builder()
-            .header(header::CONTENT_TYPE, mime_type(&data))
-            // Content-addressed: a given URL never changes.
-            .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
-            .body(data),
-        None => Response::builder().status(StatusCode::NOT_FOUND).body(Vec::new()),
+    let response = if let Some(hash) = path.strip_prefix("/thumb/") {
+        match state.thumbs.read(hash) {
+            Some(data) => Response::builder()
+                .header(header::CONTENT_TYPE, mime_type(&data))
+                // Content-addressed: a given URL never changes.
+                .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+                .body(data),
+            None => status(StatusCode::NOT_FOUND, ""),
+        }
+    } else if let Some(id) = path.strip_prefix("/mesh/") {
+        mesh(&state, id)
+    } else {
+        status(StatusCode::NOT_FOUND, "")
+    };
+    let mut response = response.expect("static response parts are valid");
+    // The page origin (dev server or tauri://) differs from this scheme.
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        header::HeaderValue::from_static("*"),
+    );
+    response
+}
+
+fn mesh(state: &AppState, id: &str) -> tauri::http::Result<Response<Vec<u8>>> {
+    let Ok(id) = id.parse::<i64>() else {
+        return status(StatusCode::NOT_FOUND, "");
+    };
+    // Hold the lock only for the lookup; parsing a large file takes a while.
+    let location = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.file_location(id).ok().flatten());
+    let Some((path, format)) = location else {
+        return status(StatusCode::NOT_FOUND, "model not found");
+    };
+    let encoded = std::fs::read(&path)
+        .map_err(|e| format!("cannot read file: {e}"))
+        .and_then(|data| wire::load(format, &data).map_err(|e| e.to_string()));
+    match encoded {
+        Ok(body) => Response::builder()
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            // Lets the viewer report download progress.
+            .header(header::CONTENT_LENGTH, body.len())
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(body),
+        Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
     }
-    .expect("static response parts are valid")
+}
+
+fn status(code: StatusCode, msg: &str) -> tauri::http::Result<Response<Vec<u8>>> {
+    Response::builder()
+        .status(code)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(msg.as_bytes().to_vec())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
