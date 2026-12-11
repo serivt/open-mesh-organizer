@@ -1,6 +1,6 @@
 # Open Mesh Organizer
 
-Lightweight, local, open-source organizer and viewer for STL and 3MF files.
+Lightweight, local, open-source organizer and viewer for STL, 3MF and OBJ files.
 It should open instantly and do a few things well.
 
 ## Principles (non-negotiable)
@@ -23,7 +23,7 @@ It should open instantly and do a few things well.
 
 v1: thumbnail gallery of chosen folders, fast 3D viewer (rotate, zoom, size in mm),
 tags and search. Out of scope: slicing, mesh editing, print data, other formats
-(OBJ, STEP, .lys, .chitubox).
+(STEP, .lys, .chitubox).
 
 Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
 3) tags and search. All three are done; v1 polish and packaging come next.
@@ -32,7 +32,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
 
 - `crates/core` (`omo-core`): all logic, no Tauri dependency, so tests build fast.
   - `mesh/` STL (binary + ASCII, own parser) and 3MF (zip + streaming XML, Production
-    extension components, units). Everything is reduced to triangles in millimetres.
+    extension components, units) and OBJ (positions and faces only, Y-up turned Z-up).
+    Everything is reduced to triangles in millimetres.
   - `mesh/wire.rs` binary format the viewer receives (32-byte header + f32 positions).
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.

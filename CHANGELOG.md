@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Sort the grid by name, size or date modified.
+- OBJ support: thumbnails, viewer, search and format filter.
 
 ### Changed
 

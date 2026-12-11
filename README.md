@@ -1,6 +1,6 @@
 # Open Mesh Organizer
 
-A lightweight, local organizer and viewer for STL and 3MF files for 3D printing.
+A lightweight, local organizer and viewer for STL, 3MF and OBJ files for 3D printing.
 
 - **Your files stay where they are.** Point it at folders; nothing is imported, copied or moved.
   Files only change when you rename one or move it to the trash from the app.
@@ -17,7 +17,7 @@ A lightweight, local organizer and viewer for STL and 3MF files for 3D printing.
 - Recursive scanning of chosen folders, kept up to date by a file watcher. Only changed
   files are reprocessed.
 - STL (binary and ASCII) and 3MF, including multi-part 3MF from Bambu Studio and
-  OrcaSlicer and their embedded thumbnails.
+  OrcaSlicer and their embedded thumbnails, and OBJ (Y-up, turned Z-up like slicers do).
 - 3D viewer (Space or double-click): rotate, zoom, pan, size in millimetres.
   Large models load with a progress bar.
 - Search by name, folder or tag (`/` or Cmd/Ctrl+F); typing part of a word is enough.
@@ -28,7 +28,7 @@ A lightweight, local organizer and viewer for STL and 3MF files for 3D printing.
   in Finder/Explorer, copy its path, edit tags, rename it (`F2`) or move it to the trash
   (`Delete`, or Cmd+Backspace on macOS). Right-click a folder to tag everything in it,
   show it, rescan it or remove it from the library.
-- Filter by format (STL or 3MF) from the sidebar; it combines with folders, tags and
+- Filter by format (STL, 3MF or OBJ) from the sidebar; it combines with folders, tags and
   search.
 - File size on every model and the total size of each folder in the sidebar.
 - Sort by name, size or date modified (above the grid); the choice is remembered.
