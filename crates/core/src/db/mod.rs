@@ -14,11 +14,15 @@ use crate::scan::diff::{Diff, Known};
 use crate::scan::walk::split;
 use crate::scan::{Job, JobResult};
 
+mod groups;
+pub use groups::{Group, GroupSuggestion};
+
 pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 1;
+/// Schema steps in order; `user_version` is how many have been applied.
+const MIGRATIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("migrate_2.sql")];
+const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -84,8 +88,13 @@ pub struct ModelQuery {
     pub tag_ids: Vec<i64>,
     /// Format names ("stl", "3mf"); models may have any of them. Empty means all.
     pub formats: Vec<String>,
+    /// Only the parts of this group.
+    pub group_id: Option<i64>,
     pub sort: Sort,
     pub descending: bool,
+    /// Show each group as its first part only, except groups in `expanded`.
+    pub collapse_groups: bool,
+    pub expanded: Vec<i64>,
     pub offset: i64,
     pub limit: i64,
 }
@@ -118,6 +127,23 @@ pub struct ModelSummary {
     pub dims: Option<[f64; 3]>,
     pub has_thumb: bool,
     pub tag_ids: Vec<i64>,
+    /// False for a part shown only because another part of its group matched.
+    pub matched: bool,
+    /// Set when the model is in a group with at least two parts on disk.
+    pub group: Option<GroupInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupInfo {
+    pub id: i64,
+    pub name: String,
+    /// 1-based position among the group's parts, by name.
+    pub index: i64,
+    /// Parts on disk.
+    pub size: i64,
+    /// Parts in the current result; a collapsed group stands for all of them.
+    pub in_view: i64,
 }
 
 /// The minimum needed to edit the tags of many models at once.
@@ -180,22 +206,22 @@ impl Db {
         Db::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Db> {
+    fn init(mut conn: Connection) -> Result<Db> {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        match version {
-            0 => {
-                conn.execute_batch(SCHEMA)?;
-                conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            }
-            SCHEMA_VERSION => {}
-            v => {
-                return Err(Error::SqliteFailure(
-                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISMATCH),
-                    Some(format!("index was created by a newer version (schema {v})")),
-                ));
-            }
+        if version > SCHEMA_VERSION {
+            return Err(Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISMATCH),
+                Some(format!("index was created by a newer version (schema {version})")),
+            ));
+        }
+        // Each step commits with its version, so an interrupted upgrade resumes.
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", i as i64 + 1)?;
+            tx.commit()?;
         }
         Ok(Db { conn })
     }
@@ -434,6 +460,10 @@ impl Db {
             [now() - max_age_secs],
         )?;
         self.conn.execute(
+            "DELETE FROM model_groups WHERE id NOT IN (SELECT group_id FROM files WHERE group_id IS NOT NULL)",
+            [],
+        )?;
+        self.conn.execute(
             "DELETE FROM meshes WHERE hash NOT IN (SELECT hash FROM files WHERE hash IS NOT NULL)",
             [],
         )?;
@@ -442,23 +472,68 @@ impl Db {
 
     // Queries
 
+    /// A page of models. Folder, format and group narrow the set; text and tags select
+    /// matches, and a match brings in the rest of its group. A group sits where its
+    /// best-placed match would, with its other parts right after it.
     pub fn query_models(&self, q: &ModelQuery) -> Result<ModelPage> {
-        let (filter, args) = model_filter(q);
+        let filter = model_filter(q);
+        let (hit, hit_args) = filter.select.unwrap_or(("1".into(), Vec::new()));
+        let strict = filter.narrow.0;
+        let mut args = hit_args;
+        args.extend(filter.narrow.1);
+
+        let cte = format!(
+            "WITH base AS (
+               SELECT f.id, f.group_id, ({hit}) AS hit, row_number() OVER (ORDER BY {order}) AS r
+               FROM files f WHERE {strict}
+             ),
+             anchor AS (
+               SELECT group_id, min(r) AS a FROM base WHERE hit AND group_id IS NOT NULL GROUP BY group_id
+             ),
+             shown AS (
+               SELECT b.id, b.group_id, b.hit, coalesce(an.a, b.r) AS a,
+                      row_number() OVER (PARTITION BY coalesce(an.a, b.r) ORDER BY b.hit DESC, b.r) AS pos,
+                      count(*) OVER (PARTITION BY coalesce(an.a, b.r)) AS in_view
+               FROM base b LEFT JOIN anchor an ON an.group_id = b.group_id
+               WHERE b.hit OR an.a IS NOT NULL
+             )",
+            order = order_by(q),
+        );
+        let visible = if q.collapse_groups {
+            let expanded = q
+                .expanded
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("(s.pos = 1 OR s.group_id IN ({expanded}))")
+        } else {
+            "1".into()
+        };
+
         let total = self.conn.query_row(
-            &format!("SELECT count(*) FROM files f WHERE {filter}"),
+            &format!("{cte} SELECT count(*) FROM shown s WHERE {visible}"),
             params_from_iter(&args),
             |r| r.get(0),
         )?;
 
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT f.id, f.root_id, f.name, f.rel_path, f.format, f.size, lower(hex(f.hash)),
+            "{cte}
+             SELECT f.id, f.root_id, f.name, f.rel_path, f.format, f.size, lower(hex(f.hash)),
                     f.status, f.error, m.triangles, m.size_x, m.size_y, m.size_z, m.thumb,
-                    (SELECT group_concat(tag_id) FROM file_tags WHERE file_id = f.id)
-             FROM files f LEFT JOIN meshes m ON m.hash = f.hash
-             WHERE {filter}
-             ORDER BY {}
+                    (SELECT group_concat(tag_id) FROM file_tags WHERE file_id = f.id),
+                    s.hit, f.group_id, g.name,
+                    (SELECT count(*) FROM files p WHERE p.group_id = f.group_id AND p.status != 3),
+                    (SELECT count(*) FROM files p WHERE p.group_id = f.group_id AND p.status != 3
+                       AND (p.name COLLATE NOCASE < f.name COLLATE NOCASE
+                            OR (p.name COLLATE NOCASE = f.name COLLATE NOCASE AND p.id < f.id))),
+                    s.in_view
+             FROM shown s JOIN files f ON f.id = s.id
+             LEFT JOIN meshes m ON m.hash = f.hash
+             LEFT JOIN model_groups g ON g.id = f.group_id
+             WHERE {visible}
+             ORDER BY s.a, s.pos
              LIMIT {} OFFSET {}",
-            order_by(q),
             q.limit.clamp(0, 1000),
             q.offset.max(0)
         ))?;
@@ -467,6 +542,8 @@ impl Db {
                 let triangles: Option<i64> = r.get(9)?;
                 let thumb: Option<i64> = r.get(13)?;
                 let tag_ids: Option<String> = r.get(14)?;
+                let group_id: Option<i64> = r.get(16)?;
+                let group_size: i64 = r.get(18)?;
                 Ok(ModelSummary {
                     id: r.get(0)?,
                     root_id: r.get(1)?,
@@ -488,6 +565,17 @@ impl Db {
                     },
                     has_thumb: matches!(thumb, Some(1 | 2)),
                     tag_ids: parse_ids(tag_ids),
+                    matched: r.get(15)?,
+                    group: match group_id {
+                        Some(id) if group_size >= 2 => Some(GroupInfo {
+                            id,
+                            name: r.get(17)?,
+                            index: r.get::<_, i64>(19)? + 1,
+                            size: group_size,
+                            in_view: r.get(20)?,
+                        }),
+                        _ => None,
+                    },
                 })
             })?
             .collect::<Result<Vec<_>>>()?;
@@ -498,7 +586,7 @@ impl Db {
 
     /// Every model matching `q` (paging ignored) with its tags, e.g. a whole folder.
     pub fn tag_targets(&self, q: &ModelQuery) -> Result<Vec<TagTarget>> {
-        let (filter, args) = model_filter(q);
+        let (filter, args) = model_filter(q).all();
         let mut stmt = self.conn.prepare(&format!(
             "SELECT f.id, (SELECT group_concat(tag_id) FROM file_tags WHERE file_id = f.id)
              FROM files f WHERE {filter}"
@@ -713,6 +801,12 @@ fn merge_into(tx: &Transaction, keep: i64, from: i64) -> Result<()> {
             ))
         },
     )?;
+    // A group set on either row is kept.
+    tx.execute(
+        "UPDATE files SET group_id = coalesce(group_id, (SELECT group_id FROM files WHERE id = ?2))
+         WHERE id = ?1",
+        [keep, from],
+    )?;
     tx.execute("DELETE FROM search WHERE rowid = ?1", [from])?;
     tx.execute("DELETE FROM files WHERE id = ?1", [from])?;
     tx.execute(
@@ -737,8 +831,29 @@ fn order_by(q: &ModelQuery) -> String {
     }
 }
 
-/// WHERE clause and its arguments for a model query.
-fn model_filter(q: &ModelQuery) -> (String, Vec<Value>) {
+/// SQL conditions with their arguments, ANDed together.
+type Conditions = (String, Vec<Value>);
+
+struct Filter {
+    /// Folder, format, group and presence: what can be shown at all.
+    narrow: Conditions,
+    /// Text and tags: what matches. A match brings in its whole group.
+    select: Option<Conditions>,
+}
+
+impl Filter {
+    /// Both parts as one condition, for queries that do not expand groups.
+    fn all(self) -> Conditions {
+        let (mut sql, mut args) = self.narrow;
+        if let Some((select, select_args)) = self.select {
+            sql = format!("{sql} AND {select}");
+            args.extend(select_args);
+        }
+        (sql, args)
+    }
+}
+
+fn model_filter(q: &ModelQuery) -> Filter {
     let mut sql = vec!["f.status != 3".to_string()];
     let mut args: Vec<Value> = Vec::new();
 
@@ -750,7 +865,26 @@ fn model_filter(q: &ModelQuery) -> (String, Vec<Value>) {
         sql.push("(f.dir = ? OR substr(f.dir, 1, length(?) + 1) = ? || '/')".into());
         args.extend([dir, dir, dir].map(|d| Value::Text(d.into())));
     }
+    if let Some(group) = q.group_id {
+        sql.push("f.group_id = ?".into());
+        args.push(group.into());
+    }
+    let mut formats: Vec<i64> = q
+        .formats
+        .iter()
+        .filter_map(|f| Format::from_name(f))
+        .map(|f| f as i64)
+        .collect();
+    formats.sort_unstable();
+    formats.dedup();
+    if !formats.is_empty() {
+        sql.push(format!("f.format IN ({})", vec!["?"; formats.len()].join(", ")));
+        args.extend(formats.into_iter().map(Value::from));
+    }
+    let narrow = (sql.join(" AND "), args);
 
+    let mut sql: Vec<String> = Vec::new();
+    let mut args: Vec<Value> = Vec::new();
     // The trigram index needs at least three characters; shorter words use LIKE.
     let words: Vec<&str> = q.text.as_deref().unwrap_or("").split_whitespace().collect();
     let (long, short): (Vec<&str>, Vec<&str>) = words.into_iter().partition(|w| w.chars().count() >= 3);
@@ -767,25 +901,13 @@ fn model_filter(q: &ModelQuery) -> (String, Vec<Value>) {
         sql.push(
             "(f.name LIKE ? ESCAPE '\\' OR f.dir LIKE ? ESCAPE '\\' OR EXISTS (
                SELECT 1 FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
-               WHERE ft.file_id = f.id AND t.name LIKE ? ESCAPE '\\'))"
+               WHERE ft.file_id = f.id AND t.name LIKE ? ESCAPE '\\') OR EXISTS (
+               SELECT 1 FROM model_groups g WHERE g.id = f.group_id AND g.name LIKE ? ESCAPE '\\'))"
                 .into(),
         );
         let escaped = word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
         let pattern = format!("%{escaped}%");
-        args.extend([0, 1, 2].map(|_| Value::Text(pattern.clone())));
-    }
-
-    let mut formats: Vec<i64> = q
-        .formats
-        .iter()
-        .filter_map(|f| Format::from_name(f))
-        .map(|f| f as i64)
-        .collect();
-    formats.sort_unstable();
-    formats.dedup();
-    if !formats.is_empty() {
-        sql.push(format!("f.format IN ({})", vec!["?"; formats.len()].join(", ")));
-        args.extend(formats.into_iter().map(Value::from));
+        args.extend([0, 1, 2, 3].map(|_| Value::Text(pattern.clone())));
     }
 
     let mut tags = q.tag_ids.clone();
@@ -800,7 +922,8 @@ fn model_filter(q: &ModelQuery) -> (String, Vec<Value>) {
         ));
         args.extend(tags.into_iter().map(Value::from));
     }
-    (sql.join(" AND "), args)
+    let select = (!sql.is_empty()).then(|| (sql.join(" AND "), args));
+    Filter { narrow, select }
 }
 
 /// Parses a `group_concat` of ids.
@@ -835,14 +958,15 @@ fn user_error(msg: String) -> Error {
     )
 }
 
-/// (Re)writes the full-text row of a file from its current name, folder and tags.
+/// (Re)writes the full-text row of a file from its current name, folder, tags and group.
 /// Missing files have no row, so they never show up in searches.
 fn index_search(tx: &Transaction, id: i64) -> Result<()> {
     tx.execute(
-        "INSERT OR REPLACE INTO search (rowid, name, dir, tags)
+        "INSERT OR REPLACE INTO search (rowid, name, dir, tags, grp)
          SELECT f.id, f.name, f.dir,
                 coalesce((SELECT group_concat(t.name, ' ') FROM file_tags ft
-                          JOIN tags t ON t.id = ft.tag_id WHERE ft.file_id = f.id), '')
+                          JOIN tags t ON t.id = ft.tag_id WHERE ft.file_id = f.id), ''),
+                coalesce((SELECT name FROM model_groups WHERE id = f.group_id), '')
          FROM files f WHERE f.id = ?1 AND f.status != 3",
         [id],
     )?;
@@ -906,7 +1030,7 @@ mod tests {
     use crate::scan::diff::diff;
     use crate::scan::walk::FoundFile;
 
-    fn found(path: &str, size: i64) -> FoundFile {
+    pub(super) fn found(path: &str, size: i64) -> FoundFile {
         FoundFile {
             rel_path: path.into(),
             format: Format::Stl,
@@ -915,12 +1039,12 @@ mod tests {
         }
     }
 
-    fn scan(db: &mut Db, root: &Root, files: Vec<FoundFile>) -> Vec<Job> {
+    pub(super) fn scan(db: &mut Db, root: &Root, files: Vec<FoundFile>) -> Vec<Job> {
         let known = db.known_files(root.id).unwrap();
         db.apply_scan(root, &diff(&known, files)).unwrap()
     }
 
-    fn finish(db: &mut Db, jobs: &[Job], hash_of: impl Fn(&Job) -> u8) {
+    pub(super) fn finish(db: &mut Db, jobs: &[Job], hash_of: impl Fn(&Job) -> u8) {
         let results: Vec<JobResult> = jobs
             .iter()
             .map(|j| JobResult {
@@ -1356,6 +1480,36 @@ mod tests {
         assert_eq!(toys, expected);
         // Paging does not apply: a folder is tagged as a whole.
         assert_eq!(db.tag_targets(&q("")).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn upgrades_a_version_1_index_and_keeps_search_working() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO roots (id, path, added_at) VALUES (1, '/r', 0);
+             INSERT INTO files (id, root_id, rel_path, dir, name, format, size, mtime_ns, status)
+             VALUES (7, 1, 'toys/dragon.stl', 'toys', 'dragon.stl', 1, 1, 1, 1);
+             INSERT INTO search (rowid, name, dir, tags) VALUES (7, 'dragon.stl', 'toys', '');",
+        )
+        .unwrap();
+
+        let db = Db::init(conn).unwrap();
+        let version: i64 = db
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let found = db
+            .query_models(&ModelQuery {
+                text: Some("dragon".into()),
+                limit: 5,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(found.items[0].id, 7);
+        assert!(found.items[0].group.is_none());
     }
 
     #[test]
