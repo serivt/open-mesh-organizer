@@ -477,6 +477,8 @@ impl Db {
     /// best-placed match would, with its other parts right after it.
     pub fn query_models(&self, q: &ModelQuery) -> Result<ModelPage> {
         let filter = model_filter(q);
+        // Nothing to expand or hide: every narrowed model is shown, so count directly.
+        let plain = filter.select.is_none() && !q.collapse_groups;
         let (hit, hit_args) = filter.select.unwrap_or(("1".into(), Vec::new()));
         let strict = filter.narrow.0;
         let mut args = hit_args;
@@ -511,11 +513,19 @@ impl Db {
             "1".into()
         };
 
-        let total = self.conn.query_row(
-            &format!("{cte} SELECT count(*) FROM shown s WHERE {visible}"),
-            params_from_iter(&args),
-            |r| r.get(0),
-        )?;
+        let total = if plain {
+            self.conn.query_row(
+                &format!("SELECT count(*) FROM files f WHERE {strict}"),
+                params_from_iter(&args),
+                |r| r.get(0),
+            )?
+        } else {
+            self.conn.query_row(
+                &format!("{cte} SELECT count(*) FROM shown s WHERE {visible}"),
+                params_from_iter(&args),
+                |r| r.get(0),
+            )?
+        };
 
         let mut stmt = self.conn.prepare_cached(&format!(
             "{cte}
