@@ -105,6 +105,14 @@ pub struct ModelSummary {
     pub tag_ids: Vec<i64>,
 }
 
+/// The minimum needed to edit the tags of many models at once.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagTarget {
+    pub id: i64,
+    pub tag_ids: Vec<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tag {
@@ -457,9 +465,7 @@ impl Db {
                         None => None,
                     },
                     has_thumb: matches!(thumb, Some(1 | 2)),
-                    tag_ids: tag_ids
-                        .map(|s| s.split(',').filter_map(|id| id.parse().ok()).collect())
-                        .unwrap_or_default(),
+                    tag_ids: parse_ids(tag_ids),
                 })
             })?
             .collect::<Result<Vec<_>>>()?;
@@ -467,6 +473,22 @@ impl Db {
     }
 
     // Tags
+
+    /// Every model matching `q` (paging ignored) with its tags, e.g. a whole folder.
+    pub fn tag_targets(&self, q: &ModelQuery) -> Result<Vec<TagTarget>> {
+        let (filter, args) = model_filter(q);
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT f.id, (SELECT group_concat(tag_id) FROM file_tags WHERE file_id = f.id)
+             FROM files f WHERE {filter}"
+        ))?;
+        stmt.query_map(params_from_iter(&args), |r| {
+            Ok(TagTarget {
+                id: r.get(0)?,
+                tag_ids: parse_ids(r.get(1)?),
+            })
+        })?
+        .collect()
+    }
 
     pub fn tags(&self) -> Result<Vec<Tag>> {
         let mut stmt = self.conn.prepare(
@@ -670,6 +692,12 @@ fn model_filter(q: &ModelQuery) -> (String, Vec<Value>) {
         args.extend(tags.into_iter().map(Value::from));
     }
     (sql.join(" AND "), args)
+}
+
+/// Parses a `group_concat` of ids.
+fn parse_ids(list: Option<String>) -> Vec<i64> {
+    list.map(|s| s.split(',').filter_map(|id| id.parse().ok()).collect())
+        .unwrap_or_default()
 }
 
 fn tag_name(name: &str) -> Result<String> {
@@ -1184,6 +1212,36 @@ mod tests {
         assert!(find(&db, "boats", &[]).is_empty());
         assert_eq!(db.tags().unwrap().len(), 1);
         assert!(all(&db).iter().all(|m| m.tag_ids.is_empty()));
+    }
+
+    #[test]
+    fn folder_targets_cover_subfolders_and_carry_tags() {
+        let mut db = Db::open_in_memory().unwrap();
+        let ids = library(&mut db);
+        let red = db.create_tag("red").unwrap().id;
+        db.set_tags(&[ids["benchy"]], &[red], &[]).unwrap();
+
+        let q = |dir: &str| ModelQuery {
+            root_id: Some(db.roots().unwrap()[0].id),
+            dir: Some(dir.into()),
+            ..Default::default()
+        };
+        let mut toys = db.tag_targets(&q("toys")).unwrap();
+        toys.sort_by_key(|t| t.id);
+        let mut expected = vec![
+            TagTarget {
+                id: ids["Dragon_v2"],
+                tag_ids: vec![],
+            },
+            TagTarget {
+                id: ids["benchy"],
+                tag_ids: vec![red],
+            },
+        ];
+        expected.sort_by_key(|t| t.id);
+        assert_eq!(toys, expected);
+        // Paging does not apply: a folder is tagged as a whole.
+        assert_eq!(db.tag_targets(&q("")).unwrap().len(), 4);
     }
 
     #[test]
