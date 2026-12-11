@@ -63,8 +63,8 @@ export interface GroupInfo {
   size: number;
   /** Parts in the current result; a collapsed group stands for all of them. */
   inView: number;
-  /** Stored name of the group's guide image, served by `imageUrl`. */
-  image: string | null;
+  /** Stored names of the group's guide images, served by `imageUrl`. */
+  images: string[];
 }
 
 /** Models that belong together, such as the parts of one print. */
@@ -73,7 +73,6 @@ export interface Group {
   name: string;
   /** Parts on disk. */
   count: number;
-  image: string | null;
 }
 
 /** Models that look like parts of one thing, offered for grouping. */
@@ -169,9 +168,10 @@ export interface ModelActions {
   removeFromGroup: (models: ModelSummary[]) => void;
   renameGroup: (group: GroupInfo) => void;
   dissolveGroup: (group: GroupInfo) => void;
-  /** Pick a picture for the group, starting in the folder of `near`. */
-  setGroupImage: (group: GroupInfo, near: ModelSummary) => Promise<void>;
-  removeGroupImage: (group: GroupInfo) => Promise<void>;
+  /** Pick pictures for the group, starting in the folder of `near`. */
+  addGroupImages: (group: GroupInfo, near: ModelSummary) => Promise<void>;
+  /** Remove one guide image, or all of them without `name`. */
+  removeGroupImage: (group: GroupInfo, name?: string) => Promise<void>;
   rename: (model: ModelSummary) => void;
   /** Resolves true if the models were moved to the trash. */
   trash: (models: ModelSummary[]) => Promise<boolean>;

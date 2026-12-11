@@ -11,13 +11,13 @@
   interface Props {
     model: ModelSummary;
     tags: Tag[];
-    /** Pick a guide image for the group, starting in the folder of `near`. */
-    onsetimage: (group: GroupInfo, near: ModelSummary) => Promise<void>;
-    onremoveimage: (group: GroupInfo) => Promise<void>;
+    /** Pick guide images for the group, starting in the folder of `near`. */
+    onaddimages: (group: GroupInfo, near: ModelSummary) => Promise<void>;
+    onremoveimage: (group: GroupInfo, name: string) => Promise<void>;
     onclose: () => void;
   }
 
-  let { model, tags, onsetimage, onremoveimage, onclose }: Props = $props();
+  let { model, tags, onaddimages, onremoveimage, onclose }: Props = $props();
 
   const tagsById = $derived(new Map(tags.map((t) => [t.id, t])));
 
@@ -34,14 +34,14 @@
   let progress = $state<number | null>(null);
   let loading = $state(true);
   let error = $state<string | null>(null);
-  /** The guide image shown full size. */
-  let zoomed = $state(false);
+  /** Index of the guide image shown full size. */
+  let zoomed = $state<number | null>(null);
   /** Bumped to reload the parts after the group changes. */
   let reload = $state(0);
 
   const group = $derived(current.group);
   // Parts are reloaded after an image change; `current` may be an older copy.
-  const image = $derived(parts.find((p) => p.id === current.id)?.group?.image ?? group?.image ?? null);
+  const images = $derived(parts.find((p) => p.id === current.id)?.group?.images ?? group?.images ?? []);
   const index = $derived(parts.findIndex((p) => p.id === current.id));
   const size = $derived.by(() => {
     if (meshes.length === 0) return together ? null : current.dims;
@@ -129,21 +129,29 @@
     current = part;
   }
 
-  async function changeImage(remove: boolean) {
+  async function addImages() {
     if (!group) return;
-    if (remove) await onremoveimage(group);
-    else await onsetimage(group, current);
+    await onaddimages(group, current);
     reload++;
+  }
+
+  async function removeImage(name: string) {
+    if (!group) return;
+    await onremoveimage(group, name);
+    reload++;
+  }
+
+  function zoomStep(delta: number) {
+    if (zoomed !== null) zoomed = (zoomed + delta + images.length) % images.length;
   }
 
   function onkeydown(e: KeyboardEvent) {
     // The grid already handled the key that opened the viewer.
     if (e.defaultPrevented) return;
-    if (zoomed) {
-      if (e.key === 'Escape' || e.key === ' ') {
-        e.preventDefault();
-        zoomed = false;
-      }
+    if (zoomed !== null) {
+      e.preventDefault();
+      if (e.key === 'Escape' || e.key === ' ') zoomed = null;
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') zoomStep(e.key === 'ArrowRight' ? 1 : -1);
       return;
     }
     if (e.key === 'Escape' || e.key === ' ') {
@@ -212,19 +220,17 @@
     {#if group && parts.length > 1}
       <!-- Every part of the group; pick one to show it alone. -->
       <aside class="part-list" style:--group={groupColor(group.id)} aria-label="Parts of {group.name}">
-        {#if image}
-          <button class="guide" onclick={() => (zoomed = true)} title="Guide image: click to enlarge">
-            <img src={imageUrl(image)} alt="Guide for {group.name}" draggable="false" />
-          </button>
-          <div class="guide-actions">
-            <button onclick={() => changeImage(false)}>Change…</button>
-            <button onclick={() => changeImage(true)}>Remove</button>
+        {#each images as name, i (name)}
+          <div class="guide">
+            <button class="guide-image" onclick={() => (zoomed = i)} title="Guide image: click to enlarge">
+              <img src={imageUrl(name)} alt="Guide {i + 1} for {group.name}" draggable="false" />
+            </button>
+            <button class="guide-remove" onclick={() => removeImage(name)} title="Remove this guide image">×</button>
           </div>
-        {:else}
-          <button class="add-guide" onclick={() => changeImage(false)} title="Pick a picture to guide assembly">
-            + Guide image
-          </button>
-        {/if}
+        {/each}
+        <button class="add-guide" onclick={addImages} title="Pick pictures to guide assembly">
+          + Guide images
+        </button>
         <button class="all" class:active={together} onclick={() => (together = true)} title="Show all parts (A)">
           All {parts.length} parts
         </button>
@@ -250,9 +256,28 @@
     {/if}
   </div>
 
-  {#if zoomed && image}
-    <div class="zoom" role="presentation" onclick={() => (zoomed = false)}>
-      <img src={imageUrl(image)} alt="Guide for {group?.name}" />
+  {#if zoomed !== null && images[zoomed]}
+    <div class="zoom" role="presentation" onclick={() => (zoomed = null)}>
+      <img src={imageUrl(images[zoomed])} alt="Guide {zoomed + 1} for {group?.name}" />
+      {#if images.length > 1}
+        <button
+          class="zoom-nav prev"
+          onclick={(e) => {
+            e.stopPropagation();
+            zoomStep(-1);
+          }}
+          title="Previous image (←)">‹</button
+        >
+        <button
+          class="zoom-nav next"
+          onclick={(e) => {
+            e.stopPropagation();
+            zoomStep(1);
+          }}
+          title="Next image (→)">›</button
+        >
+        <span class="zoom-count">{zoomed + 1} / {images.length}</span>
+      {/if}
     </div>
   {/if}
 
@@ -435,8 +460,7 @@
   }
 
   .all,
-  .add-guide,
-  .guide-actions button {
+  .add-guide {
     padding: 4px 6px;
     font-size: 12px;
   }
@@ -447,28 +471,42 @@
   }
 
   .guide {
+    position: relative;
+    flex: none;
+  }
+
+  .guide-image {
+    width: 100%;
     padding: 0;
     overflow: hidden;
     background: var(--card);
     cursor: zoom-in;
   }
 
-  .guide img {
+  .guide-image img {
     display: block;
     width: 100%;
-    max-height: 160px;
+    max-height: 110px;
     object-fit: contain;
   }
 
-  .guide-actions {
-    display: flex;
-    gap: 4px;
+  .part-list .guide-remove {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: 9px;
+    font-size: 12px;
+    line-height: 16px;
+    color: #fff;
+    background: #0009;
+    visibility: hidden;
   }
 
-  .guide-actions button {
-    flex: 1;
-    padding: 2px 4px;
-    font-size: 11px;
+  .guide:hover .guide-remove {
+    visibility: visible;
   }
 
   .zoom {
@@ -487,6 +525,32 @@
     max-width: 100%;
     max-height: 100%;
     object-fit: contain;
+  }
+
+  .zoom-nav {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    padding: 8px 14px;
+    font-size: 24px;
+    color: #fff;
+    background: #0006;
+    border-color: #fff3;
+  }
+
+  .zoom-nav.prev {
+    left: 16px;
+  }
+
+  .zoom-nav.next {
+    right: 16px;
+  }
+
+  .zoom-count {
+    position: absolute;
+    bottom: 14px;
+    color: #fffc;
+    font-size: 12px;
   }
 
   .part {

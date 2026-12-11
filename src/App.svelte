@@ -281,14 +281,14 @@
     if (ok) await mutate(() => api.deleteGroup(group.id)).catch(() => {});
   }
 
-  async function setGroupImage(group: GroupInfo, near: ModelSummary) {
+  async function addGroupImages(group: GroupInfo, near: ModelSummary) {
     await run(async () => {
       // Reference pictures usually sit next to the models.
       const root = roots.find((r) => r.id === near.rootId);
       const folder = root ? absolutePath(root.path, near.relPath.split('/').slice(0, -1).join('/')) : undefined;
-      const path = await api.pickImage(folder);
-      if (!path) return;
-      await api.setGroupImage(group.id, path);
+      const paths = await api.pickImages(folder);
+      if (paths.length === 0) return;
+      await api.addGroupImages(group.id, paths);
       version++;
     });
   }
@@ -305,8 +305,8 @@
     removeFromGroup: (models) => mutate(() => api.removeFromGroup(models.map((m) => m.id))).catch(() => {}),
     renameGroup: (g) => (renamingGroup = g),
     dissolveGroup,
-    setGroupImage,
-    removeGroupImage: (g) => mutate(() => api.removeGroupImage(g.id)).catch(() => {}),
+    addGroupImages,
+    removeGroupImage: (g, name) => mutate(() => api.removeGroupImage(g.id, name)).catch(() => {}),
   };
 
   function toggleFormatFilter(format: ModelFormat) {
@@ -510,7 +510,7 @@
     <Viewer
       model={viewing}
       {tags}
-      onsetimage={modelActions.setGroupImage}
+      onaddimages={modelActions.addGroupImages}
       onremoveimage={modelActions.removeGroupImage}
       onclose={() => (viewing = null)}
     />

@@ -46,9 +46,12 @@ export const groupSuggestions = (rootId: number, dir: string) =>
   invoke<GroupSuggestion[]>('group_suggestions', { rootId, dir });
 /** Every part of these groups with its tags. */
 export const groupTagTargets = (groupIds: number[]) => invoke<TagTarget[]>('group_tag_targets', { groupIds });
-/** Copies the picture into the app's data as the group's guide image. */
-export const setGroupImage = (groupId: number, path: string) => invoke<string>('set_group_image', { groupId, path });
-export const removeGroupImage = (groupId: number) => invoke<void>('remove_group_image', { groupId });
+/** Copies the pictures into the app's data and adds them to the group's guide images. */
+export const addGroupImages = (groupId: number, paths: string[]) =>
+  invoke<string[]>('add_group_images', { groupId, paths });
+/** Removes one guide image, or all of them without `name`. */
+export const removeGroupImage = (groupId: number, name?: string) =>
+  invoke<void>('remove_group_image', { groupId, name: name ?? null });
 /** All parts of a group on disk, by name. */
 export const groupParts = async (groupId: number) =>
   (await queryModels({ groupId, offset: 0, limit: 1000 })).items;
@@ -58,13 +61,13 @@ export async function pickFolder(): Promise<string | null> {
   return typeof picked === 'string' ? picked : null;
 }
 
-export async function pickImage(defaultPath?: string): Promise<string | null> {
+export async function pickImages(defaultPath?: string): Promise<string[]> {
   const picked = await open({
-    multiple: false,
+    multiple: true,
     defaultPath,
     filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
   });
-  return typeof picked === 'string' ? picked : null;
+  return Array.isArray(picked) ? picked : typeof picked === 'string' ? [picked] : [];
 }
 
 /** Native yes/no dialog; `window.confirm` is not available in the webview. */

@@ -238,11 +238,10 @@
       groupItems.push(
         { label: `Select all ${group.size} parts`, run: () => selectGroup(group) },
         { label: `Rename group “${group.name}”…`, run: () => actions.renameGroup(group) },
-        {
-          label: group.image ? 'Change guide image…' : 'Set guide image…',
-          run: () => actions.setGroupImage(group, models[0]),
-        },
-        ...(group.image ? [{ label: 'Remove guide image', run: () => actions.removeGroupImage(group) }] : []),
+        { label: 'Add guide images…', run: () => actions.addGroupImages(group, models[0]) },
+        ...(group.images.length > 0
+          ? [{ label: `Remove all ${group.images.length} guide images`, run: () => actions.removeGroupImage(group) }]
+          : []),
         { label: `Ungroup “${group.name}”`, run: () => actions.dissolveGroup(group) },
       );
     }
