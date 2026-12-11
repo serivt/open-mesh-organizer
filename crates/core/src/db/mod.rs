@@ -1,6 +1,6 @@
 //! The app's only persistent state besides the thumbnail cache.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -23,13 +23,14 @@ pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
 
 /// Schema steps in order; `user_version` is how many have been applied.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("schema.sql"),
     include_str!("migrate_2.sql"),
     include_str!("migrate_3.sql"),
     include_str!("migrate_4.sql"),
     include_str!("migrate_5.sql"),
     include_str!("migrate_6.sql"),
+    include_str!("migrate_7.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -143,6 +144,8 @@ pub struct ModelSummary {
     pub favorite: bool,
     /// Files on disk with this exact content, this one included.
     pub copies: i64,
+    /// Index path of the archive the model is in.
+    pub archive: Option<String>,
     /// False for a part shown only because another part of its group matched.
     pub matched: bool,
     /// Set when the model is in a group with at least two parts on disk.
@@ -211,7 +214,37 @@ pub struct FolderNode {
     pub count: i64,
     /// Total size in bytes of those files.
     pub size: i64,
+    /// An archive shown as a folder.
+    pub archive: bool,
     pub children: Vec<FolderNode>,
+}
+
+/// Where to read a model: a file on disk, or an entry in an archive on disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Location {
+    /// The model file, or the archive it is in.
+    pub path: PathBuf,
+    pub format: Format,
+    /// Path inside the archive.
+    pub entry: Option<String>,
+}
+
+impl Location {
+    pub fn read(&self) -> std::io::Result<Vec<u8>> {
+        crate::archive::read(&self.path, self.entry.as_deref())
+    }
+}
+
+/// SQL for the index path of the archive a file is in, NULL for a plain file.
+const ARCHIVE: &str =
+    "CASE WHEN entry IS NULL THEN NULL ELSE substr(rel_path, 1, length(rel_path) - length(entry) - 1) END";
+
+/// The part of an index path that is on disk: the archive for a model inside one.
+fn archive_path<'a>(rel_path: &'a str, entry: Option<&str>) -> &'a str {
+    entry
+        .and_then(|entry| rel_path.strip_suffix(entry))
+        .and_then(|archive| archive.strip_suffix('/'))
+        .unwrap_or(rel_path)
 }
 
 /// How many models on disk have a format.
@@ -333,7 +366,8 @@ impl Db {
         let base = PathBuf::from(&root.path);
         let job = |id: i64, f: &crate::scan::walk::FoundFile| Job {
             file_id: id,
-            path: base.join(&f.rel_path),
+            path: base.join(archive_path(&f.rel_path, f.entry.as_deref())),
+            entry: f.entry.clone(),
             format: f.format,
             size: f.size,
             mtime_ns: f.mtime_ns,
@@ -342,8 +376,8 @@ impl Db {
         for f in &diff.new {
             let (dir, name) = split(&f.rel_path);
             tx.execute(
-                "INSERT INTO files (root_id, rel_path, dir, name, format, size, mtime_ns, status)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+                "INSERT INTO files (root_id, rel_path, dir, name, format, size, mtime_ns, entry, status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
                 params![
                     root.id,
                     f.rel_path,
@@ -351,7 +385,8 @@ impl Db {
                     name,
                     f.format as i64,
                     f.size,
-                    f.mtime_ns
+                    f.mtime_ns,
+                    f.entry
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -361,10 +396,10 @@ impl Db {
 
         for (id, f) in &diff.changed {
             tx.execute(
-                "UPDATE files SET format = ?2, size = ?3, mtime_ns = ?4, status = 0,
+                "UPDATE files SET format = ?2, size = ?3, mtime_ns = ?4, entry = ?5, status = 0,
                         error = NULL, missing_since = NULL
                  WHERE id = ?1",
-                params![id, f.format as i64, f.size, f.mtime_ns],
+                params![id, f.format as i64, f.size, f.mtime_ns, f.entry],
             )?;
             index_search(&tx, *id)?;
             jobs.push(job(*id, f));
@@ -574,7 +609,8 @@ impl Db {
                        (SELECT image FROM group_images WHERE group_id = f.group_id ORDER BY position)),
                     f.favorite,
                     CASE WHEN f.hash IS NULL OR f.status NOT IN (1, 2) THEN 1 ELSE
-                      (SELECT count(*) FROM files d WHERE d.hash = f.hash AND d.status IN (1, 2)) END
+                      (SELECT count(*) FROM files d WHERE d.hash = f.hash AND d.status IN (1, 2)) END,
+                    {ARCHIVE}
              FROM shown s JOIN files f ON f.id = s.id
              LEFT JOIN meshes m ON m.hash = f.hash
              LEFT JOIN model_groups g ON g.id = f.group_id
@@ -614,6 +650,7 @@ impl Db {
                     tag_ids: parse_ids(tag_ids),
                     favorite: r.get(22)?,
                     copies: r.get(23)?,
+                    archive: r.get(24)?,
                     matched: r.get(15)?,
                     group: match group_id {
                         Some(id) if group_size >= 2 => Some(GroupInfo {
@@ -792,23 +829,38 @@ impl Db {
         let counts: Vec<(String, i64, i64)> = stmt
             .query_map([root_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_>>()?;
-        Ok(build_tree(&counts))
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT DISTINCT {ARCHIVE} FROM files WHERE root_id = ?1 AND status != 3 AND entry IS NOT NULL"
+        ))?;
+        let archives: HashSet<String> = stmt.query_map([root_id], |r| r.get(0))?.collect::<Result<_>>()?;
+        Ok(build_tree(&counts, &archives))
     }
 
-    /// Absolute path and format of a file that is currently on disk.
-    pub fn file_location(&self, id: i64) -> Result<Option<(PathBuf, Format)>> {
+    /// Where a model that is currently on disk can be read from.
+    pub fn file_location(&self, id: i64) -> Result<Option<Location>> {
         self.conn
             .query_row(
-                "SELECT r.path, f.rel_path, f.format FROM files f JOIN roots r ON r.id = f.root_id
+                "SELECT r.path, f.rel_path, f.format, f.entry FROM files f
+                 JOIN roots r ON r.id = f.root_id
                  WHERE f.id = ?1 AND f.status != 3",
                 [id],
                 |r| {
-                    let path = PathBuf::from(r.get::<_, String>(0)?).join(r.get::<_, String>(1)?);
-                    Ok((path, r.get::<_, i64>(2)?))
+                    let (rel_path, entry): (String, Option<String>) = (r.get(1)?, r.get(3)?);
+                    let path =
+                        PathBuf::from(r.get::<_, String>(0)?).join(archive_path(&rel_path, entry.as_deref()));
+                    Ok((path, r.get::<_, i64>(2)?, entry))
                 },
             )
             .optional()
-            .map(|row| row.and_then(|(path, format)| Some((path, Format::from_i64(format)?))))
+            .map(|row| {
+                row.and_then(|(path, format, entry)| {
+                    Some(Location {
+                        path,
+                        format: Format::from_i64(format)?,
+                        entry,
+                    })
+                })
+            })
     }
 
     /// Records a rename the app just made, so the row (and its tags) follows at once
@@ -893,10 +945,12 @@ fn merge_into(tx: &Transaction, keep: i64, from: i64) -> Result<()> {
             ))
         },
     )?;
-    // A group or favorite mark set on either row is kept.
+    // A group or favorite mark set on either row is kept. The entry is part of the
+    // location: it is set when the content now sits in an archive, cleared when not.
     tx.execute(
         "UPDATE files SET group_id = coalesce(group_id, (SELECT group_id FROM files WHERE id = ?2)),
-                favorite = favorite OR (SELECT favorite FROM files WHERE id = ?2)
+                favorite = favorite OR (SELECT favorite FROM files WHERE id = ?2),
+                entry = (SELECT entry FROM files WHERE id = ?2)
          WHERE id = ?1",
         [keep, from],
     )?;
@@ -1080,14 +1134,14 @@ fn index_search(tx: &Transaction, id: i64) -> Result<()> {
 }
 
 /// Builds the folder tree from per-folder (dir, file count, bytes) rows.
-fn build_tree(counts: &[(String, i64, i64)]) -> FolderNode {
+fn build_tree(counts: &[(String, i64, i64)], archives: &HashSet<String>) -> FolderNode {
     #[derive(Default)]
     struct Node {
         own: i64,
         own_size: i64,
         children: BTreeMap<String, Node>,
     }
-    fn finish(name: String, path: String, node: Node) -> FolderNode {
+    fn finish(name: String, path: String, node: Node, archives: &HashSet<String>) -> FolderNode {
         let mut children: Vec<FolderNode> = node
             .children
             .into_iter()
@@ -1097,13 +1151,14 @@ fn build_tree(counts: &[(String, i64, i64)]) -> FolderNode {
                 } else {
                     format!("{path}/{n}")
                 };
-                finish(n, p, c)
+                finish(n, p, c, archives)
             })
             .collect();
         children.sort_by_key(|c| c.name.to_lowercase());
         let count = node.own + children.iter().map(|c| c.count).sum::<i64>();
         let size = node.own_size + children.iter().map(|c| c.size).sum::<i64>();
         FolderNode {
+            archive: archives.contains(&path),
             name,
             path,
             count,
@@ -1121,7 +1176,7 @@ fn build_tree(counts: &[(String, i64, i64)]) -> FolderNode {
         node.own += n;
         node.own_size += size;
     }
-    finish(String::new(), String::new(), root)
+    finish(String::new(), String::new(), root, archives)
 }
 
 fn now() -> i64 {
@@ -1142,6 +1197,7 @@ mod tests {
             format: Format::Stl,
             size,
             mtime_ns: 1,
+            entry: None,
         }
     }
 
@@ -1423,7 +1479,11 @@ mod tests {
         let id = jobs[0].file_id;
         assert_eq!(
             db.file_location(id).unwrap(),
-            Some((PathBuf::from("/models/toys/car.stl"), Format::Stl))
+            Some(Location {
+                path: PathBuf::from("/models/toys/car.stl"),
+                format: Format::Stl,
+                entry: None
+            })
         );
         scan(&mut db, &root, vec![]);
         assert_eq!(db.file_location(id).unwrap(), None);
@@ -1601,6 +1661,60 @@ mod tests {
         db.file_trashed(old.id).unwrap();
         assert_eq!(duplicates(&db).len(), 3);
         assert_eq!(db.duplicate_stats().unwrap().wasted, 20);
+    }
+
+    #[test]
+    fn models_in_archives_are_located_and_follow_extraction() {
+        let mut db = Db::open_in_memory().unwrap();
+        let root = db.add_root("/lib").unwrap();
+        let in_zip = |path: &str, entry: &str| FoundFile {
+            entry: Some(entry.into()),
+            ..found(path, 5)
+        };
+        let jobs = scan(
+            &mut db,
+            &root,
+            vec![in_zip("packs/dragon.zip/parts/head.stl", "parts/head.stl")],
+        );
+        assert_eq!(jobs[0].path, Path::new("/lib").join("packs/dragon.zip"));
+        assert_eq!(jobs[0].entry.as_deref(), Some("parts/head.stl"));
+        finish(&mut db, &jobs, |_| 7);
+        let id = jobs[0].file_id;
+        tag(&db, id, "dragons");
+
+        let location = db.file_location(id).unwrap().unwrap();
+        assert_eq!(location.path, Path::new("/lib").join("packs/dragon.zip"));
+        assert_eq!(location.entry.as_deref(), Some("parts/head.stl"));
+        let model = &all(&db)[0];
+        assert_eq!(model.archive.as_deref(), Some("packs/dragon.zip"));
+        assert_eq!(model.name, "head.stl");
+
+        let tree = db.folder_tree(root.id).unwrap();
+        let packs = &tree.children[0];
+        assert!(!packs.archive);
+        assert_eq!(
+            (packs.children[0].name.as_str(), packs.children[0].archive),
+            ("dragon.zip", true)
+        );
+        assert_eq!(
+            search(&db, "dragon.zip"),
+            vec![id],
+            "the archive name is searchable"
+        );
+
+        // Extracted next to it and the archive deleted: same row, tags kept.
+        let jobs = scan(&mut db, &root, vec![found("packs/dragon/parts/head.stl", 5)]);
+        finish(&mut db, &jobs, |_| 7);
+        let models = all(&db);
+        assert_eq!(models.len(), 1);
+        assert_eq!((models[0].id, models[0].archive.as_deref()), (id, None));
+        assert_eq!(tags_of(&db, id), ["dragons"]);
+        let location = db.file_location(id).unwrap().unwrap();
+        assert_eq!(
+            location.path,
+            Path::new("/lib").join("packs/dragon/parts/head.stl")
+        );
+        assert_eq!(location.entry, None);
     }
 
     #[test]

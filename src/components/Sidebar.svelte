@@ -83,6 +83,7 @@
     path: '',
     count: trees[root.id]?.count ?? 0,
     size: trees[root.id]?.size ?? 0,
+    archive: false,
     children: [],
   });
 

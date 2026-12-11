@@ -16,3 +16,7 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 serde.workspace = true
 walkdir = "3.1"
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
+sevenz-rust2 = { version = "0.28", default-features = false }
+
+[dev-dependencies]
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }

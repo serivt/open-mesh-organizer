@@ -244,6 +244,8 @@
     }
     const models = [...marked.values()];
     const one = models.length === 1 ? models[0] : null;
+    // Models inside archives are read in place; changing them would rewrite the archive.
+    const archived = models.some((x) => x.archive !== null);
     const count = models.length > 1 ? ` ${models.length} models` : '';
     // Group entries apply when the selection is within one group.
     const groups = new Set(models.map((x) => x.group?.id ?? null));
@@ -283,11 +285,18 @@
           run: () => toggleFavorite(models),
         },
         { label: 'Edit tags…', hint: 'T', run: () => actions.tag(models) },
-        { label: 'Rename…', hint: 'F2', disabled: !one, run: () => actions.rename(one!) },
+        {
+          label: one?.archive ? 'Rename… (inside an archive)' : 'Rename…',
+          hint: 'F2',
+          disabled: !one || one.archive !== null,
+          run: () => actions.rename(one!),
+        },
         'separator',
         ...groupItems,
         'separator',
-        { label: `Move${count} to ${trashName}`, hint: trashHint, danger: true, run: () => trash(models) },
+        archived
+          ? { label: `Move to ${trashName} (inside an archive)`, disabled: true, run: () => {} }
+          : { label: `Move${count} to ${trashName}`, hint: trashHint, danger: true, run: () => trash(models) },
       ],
     };
   }
@@ -312,12 +321,17 @@
       actions.group([...marked.values()]);
     } else if (e.key === 'F2' && marked.size === 1) {
       e.preventDefault();
-      actions.rename([...marked.values()][0]);
+      const [m] = marked.values();
+      if (m.archive === null) actions.rename(m);
     } else if (isTrashKey(e) && marked.size > 0) {
       e.preventDefault();
-      trash([...marked.values()]);
+      const models = [...marked.values()];
+      if (models.every((m) => m.archive === null)) trash(models);
     }
   }
+
+  /** "ZIP" for "packs/dragon.zip". */
+  const archiveKind = (archive: string) => archive.split('.').pop()?.toUpperCase() ?? '';
 
   const folderOf = (m: ModelSummary) => m.relPath.split('/').slice(0, -1).join('/');
 
@@ -378,7 +392,9 @@
               {:else}
                 <span class="pending"></span>
               {/if}
-              <span class="format">{m.format.toUpperCase()}</span>
+              <span class="format" title={m.archive ? `Inside ${m.archive}` : undefined}
+                >{m.format.toUpperCase()}{m.archive ? ` · ${archiveKind(m.archive)}` : ''}</span
+              >
               {#if m.copies > 1}
                 <span class="copies" title="{m.copies} identical files on disk">×{m.copies}</span>
               {/if}

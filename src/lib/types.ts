@@ -20,6 +20,8 @@ export interface FolderNode {
   count: number;
   /** Total size in bytes of those files. */
   size: number;
+  /** An archive shown as a folder. */
+  archive: boolean;
   children: FolderNode[];
 }
 
@@ -58,6 +60,8 @@ export interface ModelSummary {
   favorite: boolean;
   /** Files on disk with this exact content, this one included. */
   copies: number;
+  /** Index path of the archive the model is in; it cannot be renamed or trashed. */
+  archive: string | null;
   /** False for a part shown only because another part of its group matched. */
   matched: boolean;
   /** Set when the model is in a group with at least two parts on disk. */

@@ -64,6 +64,7 @@ mod tests {
             format: Format::Stl,
             size,
             mtime_ns,
+            entry: None,
         }
     }
 

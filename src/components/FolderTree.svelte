@@ -42,6 +42,9 @@
         <span class="twisty"></span>
       {/if}
       <span class="name">{node.name}</span>
+      {#if node.archive}<span class="archive" title="Archive: models are read without extracting it"
+          >{node.name.split('.').pop()?.toUpperCase()}</span
+        >{/if}
       <span class="size">{formatBytes(node.size)}</span>
       <span class="count">{node.count}</span>
     </button>
@@ -85,6 +88,16 @@
   .item:hover :global(.count),
   .item:hover :global(.size) {
     visibility: hidden;
+  }
+
+  .archive {
+    flex: none;
+    padding: 0 3px;
+    border-radius: 3px;
+    font-size: 9px;
+    font-weight: 600;
+    color: var(--muted);
+    border: 1px solid var(--border);
   }
 
   .twisty {

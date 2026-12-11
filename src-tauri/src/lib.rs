@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use omo_core::db::{
-    App, Db, DuplicateStats, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Root,
-    Tag, TagTarget,
+    App, Db, DuplicateStats, FolderNode, FormatCount, Group, GroupSuggestion, Location, ModelPage,
+    ModelQuery, Root, Tag, TagTarget,
 };
 use omo_core::images::{self, ImageStore};
 use omo_core::mesh::wire;
@@ -23,6 +23,9 @@ struct AppState {
     indexer: Indexer,
     thumbs: ThumbCache,
     images: ImageStore,
+    /// Copies of models taken out of archives for other programs to open; emptied
+    /// at startup.
+    extracted: PathBuf,
 }
 
 impl AppState {
@@ -254,12 +257,47 @@ fn group_tag_targets(state: State<AppState>, group_ids: Vec<i64>) -> CmdResult<V
     Ok(targets)
 }
 
-/// Path of a model that is currently on disk.
-fn model_path(state: &AppState, id: i64) -> CmdResult<PathBuf> {
+/// Where a model that is currently on disk can be read from.
+fn location(state: &AppState, id: i64) -> CmdResult<Location> {
     let location = state.db.lock().map_err(err)?.file_location(id).map_err(err)?;
-    location
-        .map(|(path, _)| path)
-        .ok_or_else(|| "the model is no longer on disk".into())
+    location.ok_or_else(|| "the model is no longer on disk".into())
+}
+
+/// The file on disk holding a model: the model itself, or the archive it is in.
+fn model_path(state: &AppState, id: i64) -> CmdResult<PathBuf> {
+    Ok(location(state, id)?.path)
+}
+
+/// Path of a model file the app may rename or trash; never one inside an archive,
+/// which would mean rewriting the archive.
+fn editable_path(state: &AppState, id: i64) -> CmdResult<PathBuf> {
+    let location = location(state, id)?;
+    match location.entry {
+        None => Ok(location.path),
+        Some(_) => Err("models inside an archive cannot be renamed or moved to the trash".into()),
+    }
+}
+
+/// A path another program can open: the model itself, or for a model inside an
+/// archive, a copy taken out into the app's own data.
+fn openable_path(state: &AppState, id: i64) -> CmdResult<PathBuf> {
+    let location = location(state, id)?;
+    let Some(entry) = &location.entry else {
+        return Ok(location.path);
+    };
+    let name = Path::new(entry).file_name().ok_or("invalid name")?;
+    let path = state.extracted.join(id.to_string()).join(name);
+    let data = location
+        .read()
+        .map_err(|e| format!("cannot read the archive: {e}"))?;
+    let written = std::fs::create_dir_all(path.parent().unwrap_or(&state.extracted))
+        .and_then(|()| std::fs::write(&path, data));
+    match written {
+        Ok(()) => Ok(path),
+        // Still open in a program that locks it (Windows): the copy there is current.
+        Err(_) if path.is_file() => Ok(path),
+        Err(e) => Err(format!("cannot take the model out of the archive: {e}")),
+    }
 }
 
 /// Path of a folder inside a root; `dir` is '/'-separated and relative.
@@ -278,7 +316,7 @@ fn folder_path(state: &AppState, root_id: i64, dir: &str) -> CmdResult<PathBuf> 
 /// Opens a model with the program the system associates with it (e.g. a slicer).
 #[tauri::command(async)]
 fn open_model(state: State<AppState>, id: i64) -> CmdResult<()> {
-    tauri_plugin_opener::open_path(model_path(&state, id)?, None::<&str>).map_err(err)
+    tauri_plugin_opener::open_path(openable_path(&state, id)?, None::<&str>).map_err(err)
 }
 
 #[tauri::command(async)]
@@ -335,12 +373,13 @@ fn open_with(state: State<AppState>, app_id: i64, ids: Vec<i64>) -> CmdResult<()
         return Err(format!("{} is no longer at {}", program.name, program.path));
     }
     for id in ids {
-        tauri_plugin_opener::open_path(model_path(&state, id)?, Some(&program.path)).map_err(err)?;
+        tauri_plugin_opener::open_path(openable_path(&state, id)?, Some(&program.path)).map_err(err)?;
     }
     Ok(())
 }
 
-/// Shows a model in Finder, Explorer or the file manager.
+/// Shows a model in Finder, Explorer or the file manager; for a model inside an
+/// archive, the archive.
 #[tauri::command(async)]
 fn reveal_model(state: State<AppState>, id: i64) -> CmdResult<()> {
     tauri_plugin_opener::reveal_item_in_dir(model_path(&state, id)?).map_err(err)
@@ -354,7 +393,7 @@ fn reveal_folder(state: State<AppState>, root_id: i64, dir: String) -> CmdResult
 /// Renames a model on disk, within its folder.
 #[tauri::command(async)]
 fn rename_model(state: State<AppState>, id: i64, name: String) -> CmdResult<()> {
-    let path = model_path(&state, id)?;
+    let path = editable_path(&state, id)?;
     let new_path = omo_core::files::rename(&path, &name)?;
     let new_name = new_path
         .file_name()
@@ -372,8 +411,12 @@ fn rename_model(state: State<AppState>, id: i64, name: String) -> CmdResult<()> 
 /// failure stops the rest.
 #[tauri::command(async)]
 fn trash_models(state: State<AppState>, ids: Vec<i64>) -> CmdResult<usize> {
-    for (done, id) in ids.iter().enumerate() {
-        let path = model_path(&state, *id)?;
+    // Checked up front so a selection with an archived model changes nothing.
+    let paths = ids
+        .iter()
+        .map(|id| editable_path(&state, *id))
+        .collect::<CmdResult<Vec<_>>>()?;
+    for (done, (id, path)) in ids.iter().zip(paths).enumerate() {
         trash_file(&path).map_err(|e| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             format!("cannot move {name} to the trash ({done} moved): {e}")
@@ -452,12 +495,13 @@ fn mesh(state: &AppState, id: &str) -> tauri::http::Result<Response<Vec<u8>>> {
         .lock()
         .ok()
         .and_then(|db| db.file_location(id).ok().flatten());
-    let Some((path, format)) = location else {
+    let Some(location) = location else {
         return status(StatusCode::NOT_FOUND, "model not found");
     };
-    let encoded = std::fs::read(&path)
+    let encoded = location
+        .read()
         .map_err(|e| format!("cannot read file: {e}"))
-        .and_then(|data| wire::load(format, &data).map_err(|e| e.to_string()));
+        .and_then(|data| wire::load(location.format, &data).map_err(|e| e.to_string()));
     match encoded {
         Ok(body) => Response::builder()
             .header(header::CONTENT_TYPE, "application/octet-stream")
@@ -491,6 +535,9 @@ pub fn run() {
             let db_path = data_dir.join("index.sqlite");
             let thumbs = ThumbCache::new(&data_dir.join("thumbs"))?;
             let images = ImageStore::new(&data_dir.join("images"))?;
+            // Copies taken out of archives are only needed while a program has them open.
+            let extracted = data_dir.join("extracted");
+            let _ = std::fs::remove_dir_all(&extracted);
             let events = Arc::new(TauriEvents(app.handle().clone()));
             let indexer = Indexer::start(&db_path, thumbs.clone(), events)?;
             app.manage(AppState {
@@ -498,6 +545,7 @@ pub fn run() {
                 indexer,
                 thumbs,
                 images,
+                extracted,
             });
             // Images of groups dissolved since the last run.
             let _ = app.state::<AppState>().sweep_images();

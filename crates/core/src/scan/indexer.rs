@@ -407,6 +407,7 @@ mod tests {
         let stl = "solid t\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendsolid\n";
         fs::write(models.join("a.stl"), stl).unwrap();
         fs::write(models.join("sub/b.stl"), "broken").unwrap();
+        crate::archive::tests::write_zip(&models.join("sub/pack.zip"), &[("c.stl", stl.as_bytes())]);
 
         let db_path = dir.join("index.sqlite");
         let root = Db::open(&db_path)
@@ -430,15 +431,29 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         let page = loop {
             let page = reader.query_models(&q).unwrap();
-            if page.total == 2 && page.items.iter().all(|m| m.status != "pending") {
+            if page.total == 3 && page.items.iter().all(|m| m.status != "pending") {
                 break page;
             }
             assert!(Instant::now() < deadline, "indexing did not finish: {page:?}");
             thread::sleep(Duration::from_millis(20));
         };
-        assert_eq!(page.items[0].status, "ok");
-        assert!(page.items[0].has_thumb);
-        assert_eq!(page.items[1].status, "error");
+        let status: Vec<_> = page
+            .items
+            .iter()
+            .map(|m| (m.name.as_str(), m.status, m.has_thumb, m.archive.as_deref()))
+            .collect();
+        assert_eq!(
+            status,
+            [
+                ("a.stl", "ok", true, None),
+                ("b.stl", "error", false, None),
+                ("c.stl", "ok", true, Some("sub/pack.zip")),
+            ]
+        );
+        assert_eq!(
+            page.items[2].copies, 2,
+            "the copy inside the archive is a duplicate"
+        );
         // Notified at least once; give the throttled notification time to land.
         thread::sleep(NOTIFY_INTERVAL * 2);
         assert!(events.changes.load(Ordering::SeqCst) > 0);

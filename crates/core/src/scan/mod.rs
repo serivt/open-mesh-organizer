@@ -4,9 +4,9 @@ pub mod diff;
 pub mod indexer;
 pub mod walk;
 
-use std::fs;
 use std::path::PathBuf;
 
+use crate::archive;
 use crate::db::{MeshMeta, ThumbKind};
 use crate::mesh::{Bounds, Format, MeshError, TriangleSource, ctp, obj, stl, threemf};
 use crate::render::render;
@@ -17,7 +17,10 @@ use crate::thumbs::{SUPERSAMPLE, THUMB_SIZE, ThumbCache, encode_png};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {
     pub file_id: i64,
+    /// The file on disk: the model itself, or the archive it is in.
     pub path: PathBuf,
+    /// Path inside the archive for a model in one.
+    pub entry: Option<String>,
     pub format: Format,
     pub size: i64,
     pub mtime_ns: i64,
@@ -44,7 +47,7 @@ pub fn process(job: &Job, known: impl Fn(&[u8; 32]) -> Option<MeshMeta>, thumbs:
     };
     // Read rather than mmap: a file truncated by another program while mapped
     // would crash the whole app with SIGBUS.
-    let data = match fs::read(&job.path) {
+    let data = match archive::read(&job.path, job.entry.as_deref()) {
         Ok(d) => d,
         Err(e) => {
             result.outcome = Err(format!("cannot read file: {e}"));
@@ -107,6 +110,7 @@ fn describe(src: &dyn TriangleSource, embedded: Option<&[u8]>, hash: &str, thumb
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::fs;
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("omo-process-{}-{name}", std::process::id()));
@@ -124,6 +128,7 @@ mod tests {
             format: Format::Stl,
             size: STL.len() as i64,
             mtime_ns: 1,
+            entry: None,
         }
     }
 
@@ -159,6 +164,48 @@ mod tests {
         );
         assert!(looked_up.get());
         assert_eq!(again.outcome.unwrap().triangles, 99);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn processes_a_model_inside_an_archive() {
+        let dir = temp("zip");
+        let thumbs = ThumbCache::new(&dir.join("thumbs")).unwrap();
+        let path = dir.join("pack.zip");
+        archive::tests::write_zip(&path, &[("parts/tri.stl", STL.as_bytes())]);
+        let r = process(
+            &Job {
+                entry: Some("parts/tri.stl".into()),
+                ..job(path.clone())
+            },
+            |_| None,
+            &thumbs,
+        );
+        assert_eq!(r.outcome.unwrap().triangles, 1);
+        // Same content as the file on its own: copies are found across archives.
+        assert_eq!(r.hash.unwrap(), *blake3::hash(STL.as_bytes()).as_bytes());
+
+        let missing = process(
+            &Job {
+                entry: Some("parts/gone.stl".into()),
+                ..job(path)
+            },
+            |_| None,
+            &thumbs,
+        );
+        assert!(missing.outcome.unwrap_err().starts_with("cannot read file"));
+
+        let path = dir.join("pack.7z");
+        archive::tests::write_7z(&path, &[("parts/tri.stl", STL.as_bytes())]);
+        let r = process(
+            &Job {
+                entry: Some("parts/tri.stl".into()),
+                ..job(path)
+            },
+            |_| None,
+            &thumbs,
+        );
+        assert_eq!(r.hash.unwrap(), *blake3::hash(STL.as_bytes()).as_bytes());
         fs::remove_dir_all(dir).unwrap();
     }
 
