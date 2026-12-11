@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use omo_core::db::{
-    App, Db, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Root, Tag, TagTarget,
+    App, Db, DuplicateStats, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Root,
+    Tag, TagTarget,
 };
 use omo_core::images::{self, ImageStore};
 use omo_core::mesh::wire;
@@ -144,6 +145,11 @@ fn set_favorite(state: State<AppState>, file_ids: Vec<i64>, favorite: bool) -> C
         .map_err(err)?
         .set_favorite(&file_ids, favorite)
         .map_err(err)
+}
+
+#[tauri::command(async)]
+fn duplicate_stats(state: State<AppState>) -> CmdResult<DuplicateStats> {
+    state.db.lock().map_err(err)?.duplicate_stats().map_err(err)
 }
 
 #[tauri::command(async)]
@@ -531,6 +537,7 @@ pub fn run() {
             set_tags,
             set_favorite,
             favorite_count,
+            duplicate_stats,
             list_groups,
             create_group,
             add_to_group,

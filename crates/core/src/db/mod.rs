@@ -97,6 +97,8 @@ pub struct ModelQuery {
     pub tag_ids: Vec<i64>,
     /// Only favorite models.
     pub favorites: bool,
+    /// Only models with identical copies on disk, copies next to each other.
+    pub duplicates: bool,
     /// Format names ("stl", "3mf"); models may have any of them. Empty means all.
     pub formats: Vec<String>,
     /// Only the parts of this group.
@@ -139,6 +141,8 @@ pub struct ModelSummary {
     pub has_thumb: bool,
     pub tag_ids: Vec<i64>,
     pub favorite: bool,
+    /// Files on disk with this exact content, this one included.
+    pub copies: i64,
     /// False for a part shown only because another part of its group matched.
     pub matched: bool,
     /// Set when the model is in a group with at least two parts on disk.
@@ -159,6 +163,19 @@ pub struct GroupInfo {
     /// Stored names of the group's guide images, in the order they were added.
     pub images: Vec<String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateStats {
+    /// Models whose content is on disk more than once, every copy counted.
+    pub count: i64,
+    /// Bytes taken by all copies but one of each.
+    pub wasted: i64,
+}
+
+/// Files that can count as duplicates: on disk and hashed for their current content
+/// (pending files may carry the hash of what they were before an edit).
+const DUPLICATE: &str = "status IN (1, 2) AND hash IS NOT NULL";
 
 /// The minimum needed to edit the tags of many models at once.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -555,7 +572,9 @@ impl Db {
                     s.in_view,
                     (SELECT group_concat(image) FROM
                        (SELECT image FROM group_images WHERE group_id = f.group_id ORDER BY position)),
-                    f.favorite
+                    f.favorite,
+                    CASE WHEN f.hash IS NULL OR f.status NOT IN (1, 2) THEN 1 ELSE
+                      (SELECT count(*) FROM files d WHERE d.hash = f.hash AND d.status IN (1, 2)) END
              FROM shown s JOIN files f ON f.id = s.id
              LEFT JOIN meshes m ON m.hash = f.hash
              LEFT JOIN model_groups g ON g.id = f.group_id
@@ -594,6 +613,7 @@ impl Db {
                     has_thumb: matches!(thumb, Some(1 | 2)),
                     tag_ids: parse_ids(tag_ids),
                     favorite: r.get(22)?,
+                    copies: r.get(23)?,
                     matched: r.get(15)?,
                     group: match group_id {
                         Some(id) if group_size >= 2 => Some(GroupInfo {
@@ -716,6 +736,24 @@ impl Db {
             }
         }
         tx.commit()
+    }
+
+    /// Models with identical copies on disk, and the space the extra copies take.
+    pub fn duplicate_stats(&self) -> Result<DuplicateStats> {
+        self.conn.query_row(
+            &format!(
+                "SELECT coalesce(sum(n), 0), coalesce(sum(size * (n - 1)), 0) FROM (
+                   SELECT count(*) AS n, max(size) AS size FROM files
+                   WHERE {DUPLICATE} GROUP BY hash HAVING n > 1)"
+            ),
+            [],
+            |r| {
+                Ok(DuplicateStats {
+                    count: r.get(0)?,
+                    wasted: r.get(1)?,
+                })
+            },
+        )
     }
 
     /// Favorite models currently on disk.
@@ -878,6 +916,10 @@ fn merge_into(tx: &Transaction, keep: i64, from: i64) -> Result<()> {
 
 /// ORDER BY clause for a model query; the id makes paging stable.
 fn order_by(q: &ModelQuery) -> String {
+    if q.duplicates {
+        // Copies together, the ones that waste the most space first.
+        return "f.size DESC, f.hash, f.rel_path, f.id".into();
+    }
     let dir = if q.descending { "DESC" } else { "ASC" };
     match q.sort {
         Sort::Name => format!("f.name COLLATE NOCASE {dir}, f.id {dir}"),
@@ -890,7 +932,7 @@ fn order_by(q: &ModelQuery) -> String {
 type Conditions = (String, Vec<Value>);
 
 struct Filter {
-    /// Folder, format, group and presence: what can be shown at all.
+    /// Folder, format, group, duplicates and presence: what can be shown at all.
     narrow: Conditions,
     /// Text, tags and favorites: what matches. A match brings in its whole group.
     select: Option<Conditions>,
@@ -935,6 +977,12 @@ fn model_filter(q: &ModelQuery) -> Filter {
     if !formats.is_empty() {
         sql.push(format!("f.format IN ({})", vec!["?"; formats.len()].join(", ")));
         args.extend(formats.into_iter().map(Value::from));
+    }
+    if q.duplicates {
+        sql.push(format!(
+            "f.status IN (1, 2) AND f.hash IN (
+               SELECT hash FROM files WHERE {DUPLICATE} GROUP BY hash HAVING count(*) > 1)"
+        ));
     }
     let narrow = (sql.join(" AND "), args);
 
@@ -1493,6 +1541,66 @@ mod tests {
 
         db.file_trashed(ids["hook"]).unwrap();
         assert_eq!(db.favorite_count().unwrap(), 0, "missing files are not counted");
+    }
+
+    #[test]
+    fn finds_duplicates_and_the_space_they_waste() {
+        let mut db = Db::open_in_memory().unwrap();
+        let root = db.add_root("/r").unwrap();
+        let jobs = scan(
+            &mut db,
+            &root,
+            vec![
+                found("a/benchy.stl", 10),
+                found("b/benchy copy.stl", 10),
+                found("c/boat.stl", 10),
+                found("big/dragon.stl", 50),
+                found("old/dragon.stl", 50),
+                found("unique.stl", 7),
+            ],
+        );
+        // Same content, same hash: the boats and the dragons.
+        finish(&mut db, &jobs, |j| j.size as u8);
+        let duplicates = |db: &Db| -> Vec<(String, i64)> {
+            let q = ModelQuery {
+                duplicates: true,
+                limit: 50,
+                ..Default::default()
+            };
+            db.query_models(&q)
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|m| (m.rel_path, m.copies))
+                .collect()
+        };
+        assert_eq!(
+            duplicates(&db),
+            [
+                ("big/dragon.stl".into(), 2),
+                ("old/dragon.stl".into(), 2),
+                ("a/benchy.stl".into(), 3),
+                ("b/benchy copy.stl".into(), 3),
+                ("c/boat.stl".into(), 3),
+            ]
+        );
+        assert_eq!(
+            db.duplicate_stats().unwrap(),
+            DuplicateStats {
+                count: 5,
+                wasted: 50 + 2 * 10
+            }
+        );
+        assert!(all(&db).iter().any(|m| m.name == "unique.stl" && m.copies == 1));
+
+        // Trashing a copy leaves the other one unique.
+        let old = all(&db)
+            .into_iter()
+            .find(|m| m.rel_path == "old/dragon.stl")
+            .unwrap();
+        db.file_trashed(old.id).unwrap();
+        assert_eq!(duplicates(&db).len(), 3);
+        assert_eq!(db.duplicate_stats().unwrap().wasted, 20);
     }
 
     #[test]
