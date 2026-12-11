@@ -10,9 +10,10 @@
     onselect: (s: Selection) => void;
     /** Tag every model in a folder, subfolders included. */
     ontag: (rootId: number, dir: string, name: string) => void;
+    onmenu: (e: MouseEvent, rootId: number, node: FolderNode) => void;
   }
 
-  let { nodes, rootId, depth, selection, onselect, ontag }: Props = $props();
+  let { nodes, rootId, depth, selection, onselect, ontag, onmenu }: Props = $props();
   let expanded = $state<Record<string, boolean>>({});
 </script>
 
@@ -25,6 +26,7 @@
       style:padding-left="{depth * 12 + 6}px"
       onclick={() => onselect({ rootId, dir: node.path })}
       ondblclick={() => (expanded[node.path] = !open)}
+      oncontextmenu={(e) => onmenu(e, rootId, node)}
     >
       {#if node.children.length > 0}
         <span
@@ -50,7 +52,7 @@
     {/if}
   </div>
   {#if open}
-    <FolderTree nodes={node.children} {rootId} depth={depth + 1} {selection} {onselect} {ontag} />
+    <FolderTree nodes={node.children} {rootId} depth={depth + 1} {selection} {onselect} {ontag} {onmenu} />
   {/if}
 {/each}
 

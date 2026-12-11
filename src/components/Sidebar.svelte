@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import type { FolderNode, Root, Selection } from '../lib/types';
+  import { revealLabel } from '../lib/platform';
+  import type { FolderNode, Menu, MenuItem, Root, Selection } from '../lib/types';
+  import ContextMenu from './ContextMenu.svelte';
   import FolderTree from './FolderTree.svelte';
 
   interface Props {
@@ -12,13 +14,41 @@
     onremove: (root: Root) => void;
     /** Tag every model in a folder, subfolders included ('' = whole root). */
     ontag: (rootId: number, dir: string, name: string) => void;
+    onreveal: (rootId: number, dir: string) => void;
+    onrescan: (rootId: number) => void;
     /** Rendered below the folders (the tag list). */
     children?: Snippet;
   }
 
-  let { roots, trees, selection, onselect, onadd, onremove, ontag, children }: Props = $props();
+  let { roots, trees, selection, onselect, onadd, onremove, ontag, onreveal, onrescan, children }: Props =
+    $props();
+
+  let menu = $state.raw<Menu | null>(null);
 
   const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+  const rootNode = (root: Root): FolderNode => ({
+    name: baseName(root.path),
+    path: '',
+    count: trees[root.id]?.count ?? 0,
+    children: [],
+  });
+
+  /** Context menu for a folder; `root` is set for the root row itself. */
+  function folderMenu(e: MouseEvent, rootId: number, node: FolderNode, root?: Root) {
+    e.preventDefault();
+    const items: MenuItem[] = [
+      {
+        label: node.count === 1 ? 'Tag 1 model…' : `Tag all ${node.count} models…`,
+        disabled: node.count === 0,
+        run: () => ontag(rootId, node.path, node.name),
+      },
+      { label: revealLabel, run: () => onreveal(rootId, node.path) },
+      { label: 'Rescan', run: () => onrescan(rootId) },
+    ];
+    if (root) items.push('separator', { label: 'Remove from library…', danger: true, run: () => onremove(root) });
+    menu = { x: e.clientX, y: e.clientY, items };
+  }
+
   const total = $derived(Object.values(trees).reduce((n, t) => n + t.count, 0));
 </script>
 
@@ -44,6 +74,7 @@
         class:selected={selection.rootId === root.id && !selection.dir}
         title={root.path}
         onclick={() => onselect({ rootId: root.id, dir: null })}
+        oncontextmenu={(e) => folderMenu(e, root.id, rootNode(root), root)}
       >
         <span class="name">{baseName(root.path)}</span>
         <span class="count">{trees[root.id]?.count ?? 0}</span>
@@ -58,12 +89,16 @@
       <button class="remove" title="Remove folder from the library" onclick={() => onremove(root)}>×</button>
     </div>
     {#if trees[root.id]}
-      <FolderTree nodes={trees[root.id].children} rootId={root.id} depth={1} {selection} {onselect} {ontag} />
+      <FolderTree nodes={trees[root.id].children} rootId={root.id} depth={1} {selection} {onselect} {ontag} onmenu={folderMenu} />
     {/if}
   {/each}
 
   {@render children?.()}
 </aside>
+
+{#if menu}
+  <ContextMenu {...menu} onclose={() => (menu = null)} />
+{/if}
 
 <style>
   aside {

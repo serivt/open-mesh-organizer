@@ -1,11 +1,23 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import * as api from './lib/api';
-  import type { Filter, FolderNode, ModelSummary, Progress, Root, Selection, Tag, TagEdit } from './lib/types';
+  import { absolutePath, trashName } from './lib/platform';
+  import type {
+    Filter,
+    FolderNode,
+    ModelActions,
+    ModelSummary,
+    Progress,
+    Root,
+    Selection,
+    Tag,
+    TagEdit,
+  } from './lib/types';
   import Sidebar from './components/Sidebar.svelte';
   import Grid from './components/Grid.svelte';
   import TagList from './components/TagList.svelte';
   import TagPicker from './components/TagPicker.svelte';
+  import RenameDialog from './components/RenameDialog.svelte';
 
   let roots = $state.raw<Root[]>([]);
   let trees = $state.raw<Record<number, FolderNode>>({});
@@ -14,6 +26,7 @@
   let error = $state<string | null>(null);
   let viewing = $state.raw<ModelSummary | null>(null);
   let tagging = $state.raw<TagEdit | null>(null);
+  let renaming = $state.raw<ModelSummary | null>(null);
   let tags = $state.raw<Tag[]>([]);
   let tagFilter = $state.raw<number[]>([]);
   /** What the search box shows; `searchText` follows it after a short pause. */
@@ -76,8 +89,8 @@
     });
   }
 
-  /** Runs a tag change, then refreshes counts and the grid. */
-  async function tagAction<T>(action: () => Promise<T>): Promise<T> {
+  /** Runs a change to tags or files, then refreshes counts and the grid. */
+  async function mutate<T>(action: () => Promise<T>): Promise<T> {
     try {
       error = null;
       return await action();
@@ -96,7 +109,7 @@
       'Delete tag',
       'Delete',
     );
-    if (ok) await tagAction(() => api.deleteTag(tag.id)).catch(() => {});
+    if (ok) await mutate(() => api.deleteTag(tag.id)).catch(() => {});
   }
 
   function tagModels(models: ModelSummary[]) {
@@ -111,12 +124,42 @@
     });
   }
 
+  async function trashModels(models: ModelSummary[]): Promise<boolean> {
+    const what = models.length === 1 ? `"${models[0].name}"` : `${models.length} models`;
+    const ok = await api.confirmAction(
+      `Move ${what} to the ${trashName}?\n\nYou can restore ${models.length === 1 ? 'it' : 'them'} from the ${trashName}; tags come back with ${models.length === 1 ? 'it' : 'them'}.`,
+      `Move to ${trashName}`,
+      `Move to ${trashName}`,
+    );
+    if (!ok) return false;
+    await mutate(() => api.trashModels(models.map((m) => m.id))).catch(() => {});
+    return true;
+  }
+
+  function copyPaths(models: ModelSummary[]) {
+    const paths = models.flatMap((m) => {
+      const root = roots.find((r) => r.id === m.rootId);
+      return root ? [absolutePath(root.path, m.relPath)] : [];
+    });
+    run(() => api.copyText(paths.join('\n')));
+  }
+
+  const modelActions: ModelActions = {
+    open: (m) => (viewing = m),
+    openExternal: (m) => run(() => api.openModel(m.id)),
+    reveal: (m) => run(() => api.revealModel(m.id)),
+    copyPath: copyPaths,
+    tag: tagModels,
+    rename: (m) => (renaming = m),
+    trash: trashModels,
+  };
+
   function toggleTagFilter(id: number) {
     tagFilter = tagFilter.includes(id) ? tagFilter.filter((t) => t !== id) : [...tagFilter, id];
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (viewing || tagging) return;
+    if (viewing || tagging || renaming) return;
     const inSearch = e.target === searchBox;
     if ((e.key === 'f' && (e.metaKey || e.ctrlKey)) || (e.key === '/' && !inSearch)) {
       e.preventDefault();
@@ -151,7 +194,13 @@
   });
 </script>
 
-<svelte:window {onkeydown} />
+<!-- The webview's own menu (Reload, Inspect…) is only useful in text fields. -->
+<svelte:window
+  {onkeydown}
+  oncontextmenu={(e) => {
+    if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault();
+  }}
+/>
 
 <div class="app">
   <header>
@@ -175,13 +224,23 @@
     <button onclick={() => run(api.rescan)} disabled={roots.length === 0}>Rescan</button>
   </header>
 
-  <Sidebar {roots} {trees} {selection} onselect={(s) => (selection = s)} onadd={addFolder} onremove={removeFolder} ontag={tagFolder}>
+  <Sidebar
+    {roots}
+    {trees}
+    {selection}
+    onselect={(s) => (selection = s)}
+    onadd={addFolder}
+    onremove={removeFolder}
+    ontag={tagFolder}
+    onreveal={(rootId, dir) => run(() => api.revealFolder(rootId, dir))}
+    onrescan={(rootId) => run(() => api.rescanRoot(rootId))}
+  >
     <TagList
       {tags}
       active={tagFilter}
       ontoggle={toggleTagFilter}
-      oncreate={(name) => tagAction(() => api.createTag(name)).catch(() => {})}
-      onrename={(id, name) => tagAction(() => api.renameTag(id, name)).catch(() => {})}
+      oncreate={(name) => mutate(() => api.createTag(name)).catch(() => {})}
+      onrename={(id, name) => mutate(() => api.renameTag(id, name)).catch(() => {})}
       ondelete={deleteTag}
     />
   </Sidebar>
@@ -197,9 +256,8 @@
         {filter}
         {tags}
         {version}
-        active={viewing === null && tagging === null}
-        onopen={(m) => (viewing = m)}
-        ontag={tagModels}
+        active={viewing === null && tagging === null && renaming === null}
+        actions={modelActions}
       />
     {/if}
   </main>
@@ -210,9 +268,21 @@
     targets={tagging.targets}
     label={tagging.label}
     {tags}
-    onchange={(fileIds, add, remove) => tagAction(() => api.setTags(fileIds, add, remove))}
-    oncreate={(name) => tagAction(() => api.createTag(name))}
+    onchange={(fileIds, add, remove) => mutate(() => api.setTags(fileIds, add, remove))}
+    oncreate={(name) => mutate(() => api.createTag(name))}
     onclose={() => (tagging = null)}
+  />
+{/if}
+
+{#if renaming}
+  <RenameDialog
+    name={renaming.name}
+    onsubmit={async (name) => {
+      // Errors stay in the dialog so the name can be fixed.
+      await api.renameModel(renaming!.id, name);
+      version++;
+    }}
+    onclose={() => (renaming = null)}
   />
 {/if}
 

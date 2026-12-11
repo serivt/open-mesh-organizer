@@ -78,3 +78,27 @@ export interface Filter extends Selection {
   /** Models must carry every one of these tags. */
   tagIds: number[];
 }
+
+/** A context menu entry, or a divider. */
+export type MenuItem =
+  | { label: string; hint?: string; danger?: boolean; disabled?: boolean; run: () => void }
+  | 'separator';
+
+/** An open context menu at a point on screen. */
+export interface Menu {
+  x: number;
+  y: number;
+  items: MenuItem[];
+}
+
+/** What can be done to models from the grid. */
+export interface ModelActions {
+  open: (model: ModelSummary) => void;
+  openExternal: (model: ModelSummary) => void;
+  reveal: (model: ModelSummary) => void;
+  copyPath: (models: ModelSummary[]) => void;
+  tag: (models: ModelSummary[]) => void;
+  rename: (model: ModelSummary) => void;
+  /** Resolves true if the models were moved to the trash. */
+  trash: (models: ModelSummary[]) => Promise<boolean>;
+}

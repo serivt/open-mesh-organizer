@@ -1,22 +1,22 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import * as api from '../lib/api';
+  import { isTrashKey, revealLabel, trashHint, trashName } from '../lib/platform';
+  import ContextMenu from './ContextMenu.svelte';
   import TagChips from './TagChips.svelte';
-  import type { Filter, ModelSummary, Tag } from '../lib/types';
+  import type { Filter, Menu, ModelActions, ModelSummary, Tag } from '../lib/types';
 
   interface Props {
     filter: Filter;
     tags: Tag[];
     /** Changes whenever the index changes. */
     version: number;
-    /** False while something else (viewer, tag picker) owns the keyboard. */
+    /** False while something else (viewer, a dialog) owns the keyboard. */
     active: boolean;
-    onopen: (model: ModelSummary) => void;
-    /** Asks to edit the tags of these models. */
-    ontag: (models: ModelSummary[]) => void;
+    actions: ModelActions;
   }
 
-  let { filter, tags, version, active, onopen, ontag }: Props = $props();
+  let { filter, tags, version, active, actions }: Props = $props();
 
   // Fixed-size cells keep virtualization to simple arithmetic.
   const CELL_W = 168;
@@ -38,6 +38,7 @@
   let selected = $state<number | null>(null);
   /** Selected models by id; more than one with Cmd/Ctrl-click. */
   let marked = $state.raw(new Map<number, ModelSummary>());
+  let menu = $state.raw<Menu | null>(null);
 
   const tagsById = $derived(new Map(tags.map((t) => [t.id, t])));
   const filtering = $derived(filter.text.trim() !== '' || filter.tagIds.length > 0);
@@ -162,12 +163,43 @@
       selected = index;
       marked = new Map([[m.id, m]]);
     }
-    ontag([...marked.values()]);
+    actions.tag([...marked.values()]);
   }
 
   function open(index: number | null) {
     const m = index === null ? undefined : item(index);
-    if (m) onopen(m);
+    if (m) actions.open(m);
+  }
+
+  async function trash(models: ModelSummary[]) {
+    if (await actions.trash(models)) marked = new Map();
+  }
+
+  /** Right-click acts on the whole selection if the card is part of it, like a file manager. */
+  function contextmenu(e: MouseEvent, index: number, m: ModelSummary) {
+    e.preventDefault();
+    if (!marked.has(m.id)) {
+      selected = index;
+      marked = new Map([[m.id, m]]);
+    }
+    const models = [...marked.values()];
+    const one = models.length === 1 ? models[0] : null;
+    const count = models.length > 1 ? ` ${models.length} models` : '';
+    menu = {
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { label: 'Open', hint: 'Space', disabled: !one, run: () => actions.open(one!) },
+        { label: 'Open with default app', disabled: !one, run: () => actions.openExternal(one!) },
+        { label: revealLabel, disabled: !one, run: () => actions.reveal(one!) },
+        { label: models.length > 1 ? 'Copy paths' : 'Copy path', run: () => actions.copyPath(models) },
+        'separator',
+        { label: 'Edit tags…', hint: 'T', run: () => actions.tag(models) },
+        { label: 'Rename…', hint: 'F2', disabled: !one, run: () => actions.rename(one!) },
+        'separator',
+        { label: `Move${count} to ${trashName}`, hint: trashHint, danger: true, run: () => trash(models) },
+      ],
+    };
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -181,7 +213,13 @@
       open(selected);
     } else if ((e.key === 't' || e.key === 'T') && marked.size > 0 && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
-      ontag([...marked.values()]);
+      actions.tag([...marked.values()]);
+    } else if (e.key === 'F2' && marked.size === 1) {
+      e.preventDefault();
+      actions.rename([...marked.values()][0]);
+    } else if (isTrashKey(e) && marked.size > 0) {
+      e.preventDefault();
+      trash([...marked.values()]);
     }
   }
 
@@ -222,6 +260,7 @@
             title={m.relPath}
             onclick={(e) => click(e, index, m)}
             ondblclick={() => open(index)}
+            oncontextmenu={(e) => contextmenu(e, index, m)}
           >
             <div class="thumb">
               {#if m.hasThumb && m.hash}
@@ -257,6 +296,10 @@
     {/each}
   </div>
 </div>
+
+{#if menu}
+  <ContextMenu {...menu} onclose={() => (menu = null)} />
+{/if}
 
 <style>
   .viewport {
