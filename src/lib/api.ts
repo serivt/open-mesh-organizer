@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ask, open } from '@tauri-apps/plugin-dialog';
 import { isWindows } from './platform';
-import type { App, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Progress, Root, Tag, TagTarget } from './types';
+import type { App, DuplicateStats, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Progress, Root, Tag, TagTarget } from './types';
 
 export const listRoots = () => invoke<Root[]>('list_roots');
 export const addRoot = (path: string) => invoke<Root>('add_root', { path });
@@ -42,6 +42,8 @@ export const setTags = (fileIds: number[], add: number[], remove: number[]) =>
 
 export const setFavorite = (fileIds: number[], favorite: boolean) =>
   invoke<void>('set_favorite', { fileIds, favorite });
+/** Identical copies on disk and the space the extras take. */
+export const duplicateStats = () => invoke<DuplicateStats>('duplicate_stats');
 /** Favorite models currently on disk. */
 export const favoriteCount = () => invoke<number>('favorite_count');
 

@@ -56,6 +56,8 @@ export interface ModelSummary {
   hasThumb: boolean;
   tagIds: number[];
   favorite: boolean;
+  /** Files on disk with this exact content, this one included. */
+  copies: number;
   /** False for a part shown only because another part of its group matched. */
   matched: boolean;
   /** Set when the model is in a group with at least two parts on disk. */
@@ -135,6 +137,15 @@ export interface Selection {
   dir: string | null;
   /** Only favorites, from every folder. */
   favorites?: boolean;
+  /** Only models with identical copies, copies together and largest first. */
+  duplicates?: boolean;
+}
+
+export interface DuplicateStats {
+  /** Models whose content is on disk more than once, every copy counted. */
+  count: number;
+  /** Bytes taken by all copies but one of each. */
+  wasted: number;
 }
 
 export type SortKey = 'name' | 'size' | 'modified';

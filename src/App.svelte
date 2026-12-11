@@ -6,6 +6,7 @@
   import { absolutePath, trashName } from './lib/platform';
   import type {
     App,
+    DuplicateStats,
     Filter,
     FolderNode,
     FormatCount,
@@ -55,6 +56,7 @@
   let tags = $state.raw<Tag[]>([]);
   let tagFilter = $state.raw<number[]>([]);
   let favoriteCount = $state(0);
+  let duplicates = $state.raw<DuplicateStats>({ count: 0, wasted: 0 });
   let formats = $state.raw<FormatCount[]>([]);
   let formatFilter = $state.raw<ModelFormat[]>([]);
   /** What the search box shows; `searchText` follows it after a short pause. */
@@ -122,6 +124,7 @@
     }
     formats = await api.formatCounts();
     favoriteCount = await api.favoriteCount();
+    duplicates = await api.duplicateStats();
     apps = await api.listApps();
     roots = await api.listRoots();
     const entries = await Promise.all(roots.map(async (r) => [r.id, await api.folderTree(r.id)] as const));
@@ -408,6 +411,7 @@
     {trees}
     {selection}
     {favoriteCount}
+    {duplicates}
     onselect={(s) => (selection = s)}
     onadd={addFolder}
     onremove={removeFolder}
@@ -438,6 +442,7 @@
       </div>
     {:else}
       <SortBar
+        fixedOrder={selection.duplicates ? 'Copies together, largest first' : null}
         sort={view.sort}
         descending={view.descending}
         onchange={(sort, descending) => setView({ sort, descending })}

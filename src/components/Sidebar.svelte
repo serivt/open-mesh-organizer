@@ -2,7 +2,7 @@
   import type { Snippet } from 'svelte';
   import { formatBytes } from '../lib/format';
   import { revealLabel } from '../lib/platform';
-  import type { FolderNode, Menu, MenuItem, Root, Selection } from '../lib/types';
+  import type { DuplicateStats, FolderNode, Menu, MenuItem, Root, Selection } from '../lib/types';
   import ContextMenu from './ContextMenu.svelte';
   import FolderTree from './FolderTree.svelte';
 
@@ -12,6 +12,8 @@
     selection: Selection;
     /** Favorite models on disk. */
     favoriteCount: number;
+    /** Identical copies on disk. */
+    duplicates: DuplicateStats;
     onselect: (s: Selection) => void;
     onadd: () => void;
     onremove: (root: Root) => void;
@@ -34,6 +36,7 @@
     trees,
     selection,
     favoriteCount,
+    duplicates,
     onselect,
     onadd,
     onremove,
@@ -119,7 +122,7 @@
 
     <button
       class="row"
-      class:selected={selection.rootId === null && !selection.favorites}
+      class:selected={selection.rootId === null && !selection.favorites && !selection.duplicates}
       onclick={() => onselect({ rootId: null, dir: null })}
     >
       <span class="name">All models</span>
@@ -134,6 +137,17 @@
     >
       <span class="name"><span class="star">★</span> Favorites</span>
       <span class="count">{favoriteCount}</span>
+    </button>
+
+    <button
+      class="row"
+      class:selected={selection.duplicates}
+      title="Identical files in more than one place; the size is what the extra copies take"
+      onclick={() => onselect({ rootId: null, dir: null, duplicates: true })}
+    >
+      <span class="name"><span class="copies">⧉</span> Duplicates</span>
+      {#if duplicates.count > 0}<span class="size">{formatBytes(duplicates.wasted)}</span>{/if}
+      <span class="count">{duplicates.count}</span>
     </button>
 
     {#each roots as root (root.id)}
@@ -252,6 +266,10 @@
 
   .star {
     color: var(--favorite);
+  }
+
+  .copies {
+    color: var(--muted);
   }
 
   .remove {

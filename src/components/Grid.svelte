@@ -79,6 +79,7 @@
       text: filter.text,
       tagIds: filter.tagIds,
       favorites: filter.favorites ?? false,
+      duplicates: filter.duplicates ?? false,
       formats: filter.formats,
       sort: filter.sort,
       descending: filter.descending,
@@ -119,6 +120,7 @@
     filter.text;
     filter.tagIds.join();
     filter.favorites;
+    filter.duplicates;
     filter.formats.join();
     filter.sort;
     filter.descending;
@@ -317,6 +319,8 @@
     }
   }
 
+  const folderOf = (m: ModelSummary) => m.relPath.split('/').slice(0, -1).join('/');
+
   function formatDims(d: [number, number, number]) {
     return d.map((v) => (v < 10 ? v.toFixed(1) : Math.round(v).toString())).join(' × ') + ' mm';
   }
@@ -337,6 +341,8 @@
         ? 'No models match.'
         : filter.favorites
           ? 'No favorites yet. Press F or right-click a model to add one.'
+          : filter.duplicates
+            ? 'No duplicates: every model on disk is unique.'
           : 'No models here yet.'}
     </p>
   {/if}
@@ -373,6 +379,9 @@
                 <span class="pending"></span>
               {/if}
               <span class="format">{m.format.toUpperCase()}</span>
+              {#if m.copies > 1}
+                <span class="copies" title="{m.copies} identical files on disk">×{m.copies}</span>
+              {/if}
               {#if m.group}
                 {@const g = m.group}
                 {#if filter.collapseGroups && g.inView > 1}
@@ -425,7 +434,12 @@
             </div>
             <div class="name">{displayName(m.name)}</div>
             <div class="meta">
-              <span class="dims">{m.dims ? formatDims(m.dims) : ''}</span>
+              {#if filter.duplicates}
+                <!-- Copies share a name and size; where they are is what tells them apart. -->
+                <span class="dims" title={m.relPath}>{folderOf(m) || '(top folder)'}</span>
+              {:else}
+                <span class="dims">{m.dims ? formatDims(m.dims) : ''}</span>
+              {/if}
               <span class="bytes">{formatBytes(m.size)}</span>
             </div>
             <!-- Always present so every cell has the same height. -->
@@ -665,6 +679,18 @@
     font-weight: 600;
     color: var(--muted);
     background: var(--card);
+  }
+
+  .copies {
+    position: absolute;
+    top: 22px;
+    right: 4px;
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-size: 9px;
+    font-weight: 600;
+    color: var(--card);
+    background: var(--muted);
   }
 
   .pending {
