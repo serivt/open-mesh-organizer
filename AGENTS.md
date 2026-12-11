@@ -73,14 +73,20 @@ npm run check                        # svelte-check / TypeScript
 cargo run -p omo-core --release --example thumbnail -- model.stl out.png
 ```
 
-## CI
+## CI and releases
 
-`.github/workflows/ci.yml` runs on Windows and Linux for every push to `main` and every
-pull request: `svelte-check`, frontend build, `cargo fmt --check` (Linux), `clippy -D
-warnings` and all tests. On `main` (or a manual run) it also builds the Windows `.exe`
-and NSIS installer as a downloadable artifact. Keep tests platform-neutral: no
-hard-coded `/` paths in assertions on `Path`s built from strings, and no cleanup that
-fails while a file is still open (Windows cannot delete open files).
+`.github/workflows/release.yml` runs only when a GitHub release is published. It runs
+`svelte-check`, the frontend build, `cargo fmt --check` (Linux), `clippy -D warnings` and
+all tests on Windows and Linux, then builds Windows and attaches the NSIS installer and
+the portable `.exe` to the release. Nothing runs on push or pull request, so run the
+checks locally before committing. Keep tests platform-neutral: no hard-coded `/` paths
+in assertions on `Path`s built from strings, and no cleanup that fails while a file is
+still open (Windows cannot delete open files).
+
+To release: bump the version in `Cargo.toml`, `package.json` and
+`src-tauri/tauri.conf.json`, move the `[Unreleased]` entries in `CHANGELOG.md` under the
+new version, then publish a release tagged `vX.Y.Z` (the workflow fails if the tag does
+not match `tauri.conf.json`).
 
 ## Conventions
 
@@ -88,6 +94,8 @@ fails while a file is still open (Windows cannot delete open files).
 - Commits follow the repo's commit skill (`.claude/skills/commit/SKILL.md`, invoked as
   `/commit` in Claude Code): `<emoji> <Imperative description>`, atomic, no co-author
   lines. Never push unless asked.
+- User-visible changes get a one-line entry under `[Unreleased]` in `CHANGELOG.md`
+  ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/)). Keep entries short.
 - Tauri plugin calls need a permission in `src-tauri/capabilities/default.json`;
   `window.confirm`/`alert` go through the dialog plugin, so use its `ask()` instead.
 - TypeScript is pinned to 6.x because svelte-check does not support 7 yet.
