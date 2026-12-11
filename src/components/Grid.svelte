@@ -7,9 +7,12 @@
     selection: Selection;
     /** Changes whenever the index changes. */
     version: number;
+    /** False while something else (the viewer) owns the keyboard. */
+    active: boolean;
+    onopen: (model: ModelSummary) => void;
   }
 
-  let { selection, version }: Props = $props();
+  let { selection, version, active, onopen }: Props = $props();
 
   // Fixed-size cells keep virtualization to simple arithmetic.
   const CELL_W = 168;
@@ -27,7 +30,7 @@
   let total = $state(0);
   let loaded = $state(false);
   let pages = $state.raw(new Map<number, ModelSummary[]>());
-  let selectedId = $state<number | null>(null);
+  let selected = $state<number | null>(null);
 
   const cols = $derived(Math.max(1, Math.floor((width - 2 * PAD + GAP) / (CELL_W + GAP))));
   const rows = $derived(Math.ceil(total / cols));
@@ -80,6 +83,7 @@
       pages = new Map();
       total = 0;
       loaded = false;
+      selected = null;
       if (viewport) viewport.scrollTop = 0;
       scrollTop = 0;
       load([0], true);
@@ -108,6 +112,31 @@
 
   const item = (index: number) => pages.get(Math.floor(index / PAGE))?.[index % PAGE];
 
+  function select(index: number) {
+    selected = Math.max(0, Math.min(total - 1, index));
+    // Keep the selected row fully visible.
+    const top = PAD + Math.floor(selected / cols) * ROW_H;
+    if (top < viewport.scrollTop) viewport.scrollTop = top - PAD;
+    else if (top + CELL_H > viewport.scrollTop + height) viewport.scrollTop = top + CELL_H + PAD - height;
+  }
+
+  function open(index: number | null) {
+    const m = index === null ? undefined : item(index);
+    if (m) onopen(m);
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    if (!active || total === 0 || e.target instanceof HTMLInputElement) return;
+    const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols };
+    if (e.key in steps) {
+      e.preventDefault();
+      select(selected === null ? 0 : selected + steps[e.key]);
+    } else if ((e.key === ' ' || e.key === 'Enter') && selected !== null) {
+      e.preventDefault();
+      open(selected);
+    }
+  }
+
   function formatDims(d: [number, number, number]) {
     return d.map((v) => (v < 10 ? v.toFixed(1) : Math.round(v).toString())).join(' × ') + ' mm';
   }
@@ -117,6 +146,8 @@
     return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   }
 </script>
+
+<svelte:window {onkeydown} />
 
 <div
   class="viewport"
@@ -136,7 +167,13 @@
         style:transform="translate({PAD + (index % cols) * (CELL_W + GAP)}px, {PAD + Math.floor(index / cols) * ROW_H}px)"
       >
         {#if m}
-          <button class="card" class:selected={selectedId === m.id} title={m.relPath} onclick={() => (selectedId = m.id)}>
+          <button
+            class="card"
+            class:selected={selected === index}
+            title={m.relPath}
+            onclick={() => (selected = index)}
+            ondblclick={() => open(index)}
+          >
             <div class="thumb">
               {#if m.hasThumb && m.hash}
                 <img src={api.thumbUrl(m.hash)} alt="" draggable="false" decoding="async" />

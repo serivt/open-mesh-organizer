@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import * as api from './lib/api';
-  import type { FolderNode, Progress, Root, Selection } from './lib/types';
+  import type { FolderNode, ModelSummary, Progress, Root, Selection } from './lib/types';
   import Sidebar from './components/Sidebar.svelte';
   import Grid from './components/Grid.svelte';
 
@@ -10,6 +10,7 @@
   let selection = $state<Selection>({ rootId: null, dir: null });
   let progress = $state.raw<Progress | null>(null);
   let error = $state<string | null>(null);
+  let viewing = $state.raw<ModelSummary | null>(null);
   /** Bumped whenever the index changes, so the grid refetches. */
   let version = $state(0);
 
@@ -94,10 +95,17 @@
         <button onclick={addFolder}>Add folder…</button>
       </div>
     {:else}
-      <Grid {selection} {version} />
+      <Grid {selection} {version} active={viewing === null} onopen={(m) => (viewing = m)} />
     {/if}
   </main>
 </div>
+
+{#if viewing}
+  <!-- Loaded on first use: three.js is most of the bundle and startup should be instant. -->
+  {#await import('./components/Viewer.svelte') then { default: Viewer }}
+    <Viewer model={viewing} onclose={() => (viewing = null)} />
+  {/await}
+{/if}
 
 <style>
   .app {

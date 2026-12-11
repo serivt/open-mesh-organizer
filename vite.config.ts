@@ -5,6 +5,8 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 export default defineConfig({
   plugins: [svelte()],
   clearScreen: false,
+  // three.js lives in its own lazily loaded viewer chunk (~560 kB).
+  build: { chunkSizeWarningLimit: 700 },
   server: {
     port: 1420,
     strictPort: true,

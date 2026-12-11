@@ -33,3 +33,4 @@ const PROTOCOL_BASE = navigator.userAgent.includes('Windows')
   : 'omo://localhost/';
 
 export const thumbUrl = (hash: string) => `${PROTOCOL_BASE}thumb/${hash}`;
+export const meshUrl = (id: number) => `${PROTOCOL_BASE}mesh/${id}`;
