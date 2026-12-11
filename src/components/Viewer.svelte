@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { groupParts, meshUrl } from '../lib/api';
+  import { groupParts, meshUrl, thumbUrl } from '../lib/api';
   import { displayName } from '../lib/format';
   import { groupColor, partColor } from '../lib/groups';
   import type { ModelSummary, Tag } from '../lib/types';
@@ -156,41 +156,55 @@
           {together ? `${group.name}` : `Part ${index + 1} of ${parts.length}`}
         </span>
         <button onclick={() => step(1)} title="Next part (→)">›</button>
-        <button class:active={together} onclick={() => (together = !together)} title="Show all parts together (A)">
-          All parts
-        </button>
       </div>
     {/if}
     <button onclick={() => scene?.frame()} title="Frame model (F)">Frame</button>
     <button onclick={onclose} title="Close (Esc or Space)">Close</button>
   </header>
 
-  <div class="stage">
-    <canvas bind:this={canvas}></canvas>
-    {#if together && meshes.length > 1}
-      <ul class="legend">
+  <div class="body">
+    <div class="stage">
+      <canvas bind:this={canvas}></canvas>
+      {#if loading}
+        <div class="center">
+          {#if progress === null}
+            <span>Reading file{together ? 's' : ''}…</span>
+            <progress></progress>
+          {:else}
+            <span>Loading {Math.round(progress * 100)}%</span>
+            <progress max="1" value={progress}></progress>
+          {/if}
+        </div>
+      {:else if error}
+        <div class="center error">{error}</div>
+      {/if}
+    </div>
+
+    {#if group && parts.length > 1}
+      <!-- Every part of the group; pick one to show it alone. -->
+      <aside class="part-list" style:--group={groupColor(group.id)} aria-label="Parts of {group.name}">
+        <button class="all" class:active={together} onclick={() => (together = true)} title="Show all parts (A)">
+          All {parts.length} parts
+        </button>
         {#each parts as part, i (part.id)}
-          <li>
-            <button onclick={() => show(part)} title="Show only this part">
-              <span class="swatch" style:background={partColor(i)}></span>
-              {displayName(part.name)}
-            </button>
-          </li>
+          <button
+            class="part"
+            class:active={!together && part.id === current.id}
+            onclick={() => show(part)}
+            title={part.relPath}
+          >
+            <span class="thumb">
+              {#if part.hasThumb && part.hash}
+                <img src={thumbUrl(part.hash)} alt="" draggable="false" decoding="async" />
+              {/if}
+              {#if together}
+                <span class="swatch" style:background={partColor(i)}></span>
+              {/if}
+            </span>
+            <span class="part-name">{displayName(part.name)}</span>
+          </button>
         {/each}
-      </ul>
-    {/if}
-    {#if loading}
-      <div class="center">
-        {#if progress === null}
-          <span>Reading file{together ? 's' : ''}…</span>
-          <progress></progress>
-        {:else}
-          <span>Loading {Math.round(progress * 100)}%</span>
-          <progress max="1" value={progress}></progress>
-        {/if}
-      </div>
-    {:else if error}
-      <div class="center error">{error}</div>
+      </aside>
     {/if}
   </div>
 
@@ -220,7 +234,7 @@
     inset: 0;
     z-index: 10;
     display: grid;
-    grid-template-rows: 44px 1fr 36px;
+    grid-template-rows: 44px minmax(0, 1fr) 36px;
     background: var(--bg);
   }
 
@@ -268,8 +282,15 @@
     text-overflow: ellipsis;
   }
 
+  .body {
+    display: flex;
+    min-height: 0;
+  }
+
   .stage {
     position: relative;
+    flex: 1;
+    min-width: 0;
     min-height: 0;
     overflow: hidden;
   }
@@ -334,11 +355,6 @@
     padding: 2px 8px;
   }
 
-  .parts button.active {
-    border-color: var(--group);
-    color: var(--group);
-  }
-
   .part-label {
     max-width: 180px;
     padding: 0 4px;
@@ -348,34 +364,70 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .legend {
-    position: absolute;
-    top: 10px;
-    left: 10px;
-    max-height: calc(100% - 20px);
-    margin: 0;
-    padding: 6px;
-    list-style: none;
+  .part-list {
+    width: 132px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
     overflow-y: auto;
-    border: 1px solid var(--border);
-    border-radius: 8px;
+    border-left: 1px solid var(--border);
     background: var(--panel);
   }
 
-  .legend button {
+  .part-list button {
+    flex: none;
+    border-radius: 6px;
+  }
+
+  .part-list button.active {
+    border-color: var(--group);
+    box-shadow: 0 0 0 1px var(--group);
+  }
+
+  .all {
+    padding: 4px 6px;
+    font-size: 12px;
+  }
+
+  .part {
     display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    padding: 2px 6px;
-    border: none;
+    flex-direction: column;
+    gap: 3px;
+    padding: 4px;
     text-align: left;
   }
 
+  .part .thumb {
+    position: relative;
+    aspect-ratio: 1;
+    border-radius: 4px;
+    background: var(--card);
+    overflow: hidden;
+  }
+
+  .part img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .part-name {
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* In "all parts", the part's color in the scene. */
   .swatch {
+    position: absolute;
+    top: 4px;
+    right: 4px;
     width: 10px;
     height: 10px;
     border-radius: 2px;
-    flex: none;
+    box-shadow: 0 0 0 1px #0003;
   }
 </style>
