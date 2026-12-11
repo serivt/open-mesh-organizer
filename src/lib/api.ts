@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ask, open } from '@tauri-apps/plugin-dialog';
 import { isWindows } from './platform';
-import type { FolderNode, ModelPage, ModelQuery, Progress, Root, Tag, TagTarget } from './types';
+import type { FolderNode, FormatCount, ModelPage, ModelQuery, Progress, Root, Tag, TagTarget } from './types';
 
 export const listRoots = () => invoke<Root[]>('list_roots');
 export const addRoot = (path: string) => invoke<Root>('add_root', { path });
@@ -21,6 +21,8 @@ export const revealFolder = (rootId: number, dir: string) => invoke<void>('revea
 export const renameModel = (id: number, name: string) => invoke<void>('rename_model', { id, name });
 /** Moves models to the system trash; returns how many were moved. */
 export const trashModels = (ids: number[]) => invoke<number>('trash_models', { ids });
+
+export const formatCounts = () => invoke<FormatCount[]>('format_counts');
 
 export const listTags = () => invoke<Tag[]>('list_tags');
 /** Every model in a folder, subfolders included ('' for the whole root). */

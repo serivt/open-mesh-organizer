@@ -19,12 +19,20 @@ export interface ModelQuery extends Filter {
   limit: number;
 }
 
+export type ModelFormat = 'stl' | '3mf';
+
+export interface FormatCount {
+  format: ModelFormat;
+  /** Models currently on disk in this format. */
+  count: number;
+}
+
 export interface ModelSummary {
   id: number;
   rootId: number;
   name: string;
   relPath: string;
-  format: 'stl' | '3mf';
+  format: ModelFormat;
   size: number;
   hash: string | null;
   status: 'pending' | 'ok' | 'error';
@@ -77,6 +85,8 @@ export interface Filter extends Selection {
   text: string;
   /** Models must carry every one of these tags. */
   tagIds: number[];
+  /** Models may have any of these formats; empty means all. */
+  formats: ModelFormat[];
 }
 
 /** A context menu entry, or a divider. */

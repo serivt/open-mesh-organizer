@@ -41,7 +41,7 @@
   let menu = $state.raw<Menu | null>(null);
 
   const tagsById = $derived(new Map(tags.map((t) => [t.id, t])));
-  const filtering = $derived(filter.text.trim() !== '' || filter.tagIds.length > 0);
+  const filtering = $derived(filter.text.trim() !== '' || filter.tagIds.length > 0 || filter.formats.length > 0);
 
   const cols = $derived(Math.max(1, Math.floor((width - 2 * PAD + GAP) / (CELL_W + GAP))));
   const rows = $derived(Math.ceil(total / cols));
@@ -65,7 +65,13 @@
   async function load(list: number[], replace: boolean) {
     const gen = generation;
     list.forEach((p) => inFlight.add(p));
-    const query = { rootId: filter.rootId, dir: filter.dir, text: filter.text, tagIds: filter.tagIds };
+    const query = {
+      rootId: filter.rootId,
+      dir: filter.dir,
+      text: filter.text,
+      tagIds: filter.tagIds,
+      formats: filter.formats,
+    };
     try {
       const results = await Promise.all(
         list.map(async (p) => [p, await api.queryModels({ ...query, offset: p * PAGE, limit: PAGE })] as const),
@@ -99,6 +105,7 @@
     filter.dir;
     filter.text;
     filter.tagIds.join();
+    filter.formats.join();
     untrack(() => {
       generation++;
       inFlight.clear();

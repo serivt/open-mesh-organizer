@@ -5,6 +5,8 @@
   import type {
     Filter,
     FolderNode,
+    FormatCount,
+    ModelFormat,
     ModelActions,
     ModelSummary,
     Progress,
@@ -15,6 +17,7 @@
   } from './lib/types';
   import Sidebar from './components/Sidebar.svelte';
   import Grid from './components/Grid.svelte';
+  import FormatList from './components/FormatList.svelte';
   import TagList from './components/TagList.svelte';
   import TagPicker from './components/TagPicker.svelte';
   import RenameDialog from './components/RenameDialog.svelte';
@@ -29,12 +32,14 @@
   let renaming = $state.raw<ModelSummary | null>(null);
   let tags = $state.raw<Tag[]>([]);
   let tagFilter = $state.raw<number[]>([]);
+  let formats = $state.raw<FormatCount[]>([]);
+  let formatFilter = $state.raw<ModelFormat[]>([]);
   /** What the search box shows; `searchText` follows it after a short pause. */
   let searchInput = $state('');
   let searchText = $state('');
   let searchBox: HTMLInputElement;
 
-  const filter: Filter = $derived({ ...selection, text: searchText, tagIds: tagFilter });
+  const filter: Filter = $derived({ ...selection, text: searchText, tagIds: tagFilter, formats: formatFilter });
 
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
@@ -51,6 +56,7 @@
     if (tagFilter.some((id) => !tags.some((t) => t.id === id))) {
       tagFilter = tagFilter.filter((id) => tags.some((t) => t.id === id));
     }
+    formats = await api.formatCounts();
     roots = await api.listRoots();
     const entries = await Promise.all(roots.map(async (r) => [r.id, await api.folderTree(r.id)] as const));
     trees = Object.fromEntries(entries);
@@ -154,6 +160,12 @@
     trash: trashModels,
   };
 
+  function toggleFormatFilter(format: ModelFormat) {
+    formatFilter = formatFilter.includes(format)
+      ? formatFilter.filter((f) => f !== format)
+      : [...formatFilter, format];
+  }
+
   function toggleTagFilter(id: number) {
     tagFilter = tagFilter.includes(id) ? tagFilter.filter((t) => t !== id) : [...tagFilter, id];
   }
@@ -235,6 +247,7 @@
     onreveal={(rootId, dir) => run(() => api.revealFolder(rootId, dir))}
     onrescan={(rootId) => run(() => api.rescanRoot(rootId))}
   >
+    <FormatList {formats} active={formatFilter} ontoggle={toggleFormatFilter} />
     <TagList
       {tags}
       active={tagFilter}
