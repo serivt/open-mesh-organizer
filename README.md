@@ -28,6 +28,8 @@ A lightweight, local organizer and viewer for STL and 3MF files for 3D printing.
   in Finder/Explorer, copy its path, edit tags, rename it (`F2`) or move it to the trash
   (`Delete`, or Cmd+Backspace on macOS). Right-click a folder to tag everything in it,
   show it, rescan it or remove it from the library.
+- Filter by format (STL or 3MF) from the sidebar; it combines with folders, tags and
+  search.
 - Keyboard navigation in the grid with the arrow keys.
 - Tags survive files being moved or renamed outside the app (matched by content hash),
   and come back when a file is restored from the trash.
