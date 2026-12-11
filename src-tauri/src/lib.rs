@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use omo_core::db::{Db, FolderNode, ModelPage, ModelQuery, Root};
+use omo_core::db::{Db, FolderNode, ModelPage, ModelQuery, Root, Tag};
 use omo_core::mesh::wire;
 use omo_core::scan::indexer::{Events, Indexer};
 use omo_core::thumbs::{ThumbCache, mime_type};
@@ -75,6 +75,36 @@ fn folder_tree(state: State<AppState>, root_id: i64) -> CmdResult<FolderNode> {
 #[tauri::command(async)]
 fn query_models(state: State<AppState>, query: ModelQuery) -> CmdResult<ModelPage> {
     state.db.lock().map_err(err)?.query_models(&query).map_err(err)
+}
+
+#[tauri::command(async)]
+fn list_tags(state: State<AppState>) -> CmdResult<Vec<Tag>> {
+    state.db.lock().map_err(err)?.tags().map_err(err)
+}
+
+#[tauri::command(async)]
+fn create_tag(state: State<AppState>, name: String) -> CmdResult<Tag> {
+    state.db.lock().map_err(err)?.create_tag(&name).map_err(err)
+}
+
+#[tauri::command(async)]
+fn rename_tag(state: State<AppState>, id: i64, name: String) -> CmdResult<()> {
+    state.db.lock().map_err(err)?.rename_tag(id, &name).map_err(err)
+}
+
+#[tauri::command(async)]
+fn delete_tag(state: State<AppState>, id: i64) -> CmdResult<()> {
+    state.db.lock().map_err(err)?.delete_tag(id).map_err(err)
+}
+
+#[tauri::command(async)]
+fn set_tags(state: State<AppState>, file_ids: Vec<i64>, add: Vec<i64>, remove: Vec<i64>) -> CmdResult<()> {
+    state
+        .db
+        .lock()
+        .map_err(err)?
+        .set_tags(&file_ids, &add, &remove)
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -180,7 +210,12 @@ pub fn run() {
             remove_root,
             folder_tree,
             query_models,
-            rescan
+            rescan,
+            list_tags,
+            create_tag,
+            rename_tag,
+            delete_tag,
+            set_tags
         ])
         .run(tauri::generate_context!())
         .expect("error while running Open Mesh Organizer");
