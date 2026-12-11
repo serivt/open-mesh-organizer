@@ -1,7 +1,7 @@
 //! Thin Tauri shell: wires the core indexer to commands, events and the `omo://`
 //! protocol. All logic lives in `omo-core`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use omo_core::db::{Db, FolderNode, ModelPage, ModelQuery, Root, Tag, TagTarget};
@@ -118,6 +118,93 @@ fn set_tags(state: State<AppState>, file_ids: Vec<i64>, add: Vec<i64>, remove: V
         .map_err(err)
 }
 
+/// Path of a model that is currently on disk.
+fn model_path(state: &AppState, id: i64) -> CmdResult<PathBuf> {
+    let location = state.db.lock().map_err(err)?.file_location(id).map_err(err)?;
+    location
+        .map(|(path, _)| path)
+        .ok_or_else(|| "the model is no longer on disk".into())
+}
+
+/// Path of a folder inside a root; `dir` is '/'-separated and relative.
+fn folder_path(state: &AppState, root_id: i64, dir: &str) -> CmdResult<PathBuf> {
+    let root = state.db.lock().map_err(err)?.root(root_id).map_err(err)?;
+    let mut path = PathBuf::from(root.ok_or("folder not found")?.path);
+    for part in dir.split('/').filter(|p| !p.is_empty()) {
+        if part == "." || part == ".." {
+            return Err("invalid folder".into());
+        }
+        path.push(part);
+    }
+    Ok(path)
+}
+
+/// Opens a model with the program the system associates with it (e.g. a slicer).
+#[tauri::command(async)]
+fn open_model(state: State<AppState>, id: i64) -> CmdResult<()> {
+    tauri_plugin_opener::open_path(model_path(&state, id)?, None::<&str>).map_err(err)
+}
+
+/// Shows a model in Finder, Explorer or the file manager.
+#[tauri::command(async)]
+fn reveal_model(state: State<AppState>, id: i64) -> CmdResult<()> {
+    tauri_plugin_opener::reveal_item_in_dir(model_path(&state, id)?).map_err(err)
+}
+
+#[tauri::command(async)]
+fn reveal_folder(state: State<AppState>, root_id: i64, dir: String) -> CmdResult<()> {
+    tauri_plugin_opener::reveal_item_in_dir(folder_path(&state, root_id, &dir)?).map_err(err)
+}
+
+/// Renames a model on disk, within its folder.
+#[tauri::command(async)]
+fn rename_model(state: State<AppState>, id: i64, name: String) -> CmdResult<()> {
+    let path = model_path(&state, id)?;
+    let new_path = omo_core::files::rename(&path, &name)?;
+    let new_name = new_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("invalid name")?;
+    state
+        .db
+        .lock()
+        .map_err(err)?
+        .file_renamed(id, new_name)
+        .map_err(err)
+}
+
+/// Moves models to the system trash. Returns how many were moved; the first
+/// failure stops the rest.
+#[tauri::command(async)]
+fn trash_models(state: State<AppState>, ids: Vec<i64>) -> CmdResult<usize> {
+    for (done, id) in ids.iter().enumerate() {
+        let path = model_path(&state, *id)?;
+        trash_file(&path).map_err(|e| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            format!("cannot move {name} to the trash ({done} moved): {e}")
+        })?;
+        state.db.lock().map_err(err)?.file_trashed(*id).map_err(err)?;
+    }
+    Ok(ids.len())
+}
+
+fn trash_file(path: &Path) -> Result<(), trash::Error> {
+    #[allow(unused_mut)]
+    let mut trash = trash::TrashContext::default();
+    // Asking Finder (the default) needs an Automation permission prompt.
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        trash.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    trash.delete(path)
+}
+
+#[tauri::command]
+fn rescan_root(state: State<AppState>, root_id: i64) {
+    state.indexer.scan_root(root_id);
+}
+
 #[tauri::command]
 fn rescan(state: State<AppState>) {
     state.indexer.scan_all();
@@ -222,6 +309,12 @@ pub fn run() {
             folder_tree,
             query_models,
             rescan,
+            rescan_root,
+            open_model,
+            reveal_model,
+            reveal_folder,
+            rename_model,
+            trash_models,
             list_tags,
             folder_tag_targets,
             create_tag,

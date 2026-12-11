@@ -18,3 +18,5 @@ omo-core.workspace = true
 serde.workspace = true
 tauri = { version = "2.13", features = [] }
 tauri-plugin-dialog = "2.9"
+tauri-plugin-opener = "2"
+trash = "5"
