@@ -21,10 +21,11 @@ pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
 
 /// Schema steps in order; `user_version` is how many have been applied.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("schema.sql"),
     include_str!("migrate_2.sql"),
     include_str!("migrate_3.sql"),
+    include_str!("migrate_4.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -148,8 +149,8 @@ pub struct GroupInfo {
     pub size: i64,
     /// Parts in the current result; a collapsed group stands for all of them.
     pub in_view: i64,
-    /// Stored name of the group's guide image.
-    pub image: Option<String>,
+    /// Stored names of the group's guide images, in the order they were added.
+    pub images: Vec<String>,
 }
 
 /// The minimum needed to edit the tags of many models at once.
@@ -543,7 +544,9 @@ impl Db {
                     (SELECT count(*) FROM files p WHERE p.group_id = f.group_id AND p.status != 3
                        AND (p.name COLLATE NOCASE < f.name COLLATE NOCASE
                             OR (p.name COLLATE NOCASE = f.name COLLATE NOCASE AND p.id < f.id))),
-                    s.in_view, g.image
+                    s.in_view,
+                    (SELECT group_concat(image) FROM
+                       (SELECT image FROM group_images WHERE group_id = f.group_id ORDER BY position))
              FROM shown s JOIN files f ON f.id = s.id
              LEFT JOIN meshes m ON m.hash = f.hash
              LEFT JOIN model_groups g ON g.id = f.group_id
@@ -589,7 +592,10 @@ impl Db {
                             index: r.get::<_, i64>(19)? + 1,
                             size: group_size,
                             in_view: r.get(20)?,
-                            image: r.get(21)?,
+                            images: r
+                                .get::<_, Option<String>>(21)?
+                                .map(|list| list.split(',').map(String::from).collect())
+                                .unwrap_or_default(),
                         }),
                         _ => None,
                     },
@@ -1504,6 +1510,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(MIGRATIONS[0]).unwrap();
         conn.pragma_update(None, "user_version", 1).unwrap();
+        // Every later step is applied on top and must keep existing data.
         conn.execute_batch(
             "INSERT INTO roots (id, path, added_at) VALUES (1, '/r', 0);
              INSERT INTO files (id, root_id, rel_path, dir, name, format, size, mtime_ns, status)
@@ -1527,6 +1534,23 @@ mod tests {
             .unwrap();
         assert_eq!(found.items[0].id, 7);
         assert!(found.items[0].group.is_none());
+    }
+
+    #[test]
+    fn moves_a_single_guide_image_into_the_image_list() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..3] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        conn.execute_batch("INSERT INTO model_groups (id, name, image) VALUES (4, 'Kit', 'a.png');")
+            .unwrap();
+
+        let db = Db::init(conn).unwrap();
+        assert_eq!(
+            db.group_images().unwrap(),
+            std::collections::HashSet::from(["a.png".to_string()])
+        );
     }
 
     #[test]

@@ -17,8 +17,6 @@ pub struct Group {
     pub name: String,
     /// Parts on disk.
     pub count: i64,
-    /// Stored name of the group's guide image.
-    pub image: Option<String>,
 }
 
 /// Models that look like parts of one thing, offered for grouping.
@@ -35,7 +33,7 @@ impl Db {
     /// Groups with at least two parts on disk, by name.
     pub fn groups(&self) -> Result<Vec<Group>> {
         let mut stmt = self.conn.prepare(
-            "SELECT g.id, g.name, count(f.id), g.image FROM model_groups g
+            "SELECT g.id, g.name, count(f.id) FROM model_groups g
              JOIN files f ON f.group_id = g.id AND f.status != 3
              GROUP BY g.id HAVING count(f.id) >= 2
              ORDER BY g.name COLLATE NOCASE",
@@ -45,7 +43,6 @@ impl Db {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 count: r.get(2)?,
-                image: r.get(3)?,
             })
         })?
         .collect()
@@ -68,7 +65,6 @@ impl Db {
             id,
             name,
             count: file_ids.len() as i64,
-            image: None,
         })
     }
 
@@ -108,23 +104,42 @@ impl Db {
         tx.commit()
     }
 
-    /// Sets or clears a group's guide image (a name from `ImageStore`).
-    pub fn set_group_image(&mut self, id: i64, image: Option<&str>) -> Result<()> {
-        let changed = self.conn.execute(
-            "UPDATE model_groups SET image = ?2 WHERE id = ?1",
-            params![id, image],
+    /// Adds guide images (names from `ImageStore`) after the group's current ones.
+    /// An image the group already has keeps its place.
+    pub fn add_group_images(&mut self, id: i64, images: &[String]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM model_groups WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
         )?;
-        if changed == 0 {
+        if !exists {
             return Err(user_error("the group no longer exists".into()));
         }
+        {
+            let mut insert = tx.prepare(
+                "INSERT OR IGNORE INTO group_images (group_id, image, position)
+                 SELECT ?1, ?2, coalesce(max(position) + 1, 0) FROM group_images WHERE group_id = ?1",
+            )?;
+            for image in images {
+                insert.execute(params![id, image])?;
+            }
+        }
+        tx.commit()
+    }
+
+    /// Removes one guide image from a group, or all of them with `None`.
+    pub fn remove_group_image(&mut self, id: i64, image: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM group_images WHERE group_id = ?1 AND (?2 IS NULL OR image = ?2)",
+            params![id, image],
+        )?;
         Ok(())
     }
 
     /// Guide images some group still uses; the rest can be deleted.
     pub fn group_images(&self) -> Result<HashSet<String>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT DISTINCT image FROM model_groups WHERE image IS NOT NULL")?;
+        let mut stmt = self.conn.prepare("SELECT DISTINCT image FROM group_images")?;
         stmt.query_map([], |r| r.get(0))?.collect()
     }
 
@@ -490,26 +505,37 @@ mod tests {
     }
 
     #[test]
-    fn guide_images_are_kept_per_group() {
+    fn groups_keep_several_guide_images_in_order() {
         let mut db = Db::open_in_memory().unwrap();
         let ids = library(&mut db, &["a.stl", "b.stl"]);
         let g = db.create_group("Pair", &ids).unwrap();
-        db.set_group_image(g.id, Some("abc.png")).unwrap();
-        assert_eq!(db.groups().unwrap()[0].image.as_deref(), Some("abc.png"));
-        let page = db
-            .query_models(&ModelQuery {
-                limit: 5,
-                ..Default::default()
-            })
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        db.add_group_images(g.id, &names(&["front.png", "back.jpg"]))
             .unwrap();
-        assert_eq!(
-            page.items[0].group.as_ref().unwrap().image.as_deref(),
-            Some("abc.png")
-        );
-        assert_eq!(db.group_images().unwrap(), HashSet::from(["abc.png".to_string()]));
-        db.set_group_image(g.id, None).unwrap();
+        db.add_group_images(g.id, &names(&["front.png", "side.webp"]))
+            .unwrap();
+        let images = |db: &Db| {
+            let page = db
+                .query_models(&ModelQuery {
+                    limit: 5,
+                    ..Default::default()
+                })
+                .unwrap();
+            page.items[0].group.as_ref().unwrap().images.clone()
+        };
+        assert_eq!(images(&db), ["front.png", "back.jpg", "side.webp"]);
+        assert_eq!(db.group_images().unwrap().len(), 3);
+
+        db.remove_group_image(g.id, Some("back.jpg")).unwrap();
+        assert_eq!(images(&db), ["front.png", "side.webp"]);
+        db.remove_group_image(g.id, None).unwrap();
+        assert!(images(&db).is_empty());
+        assert!(db.add_group_images(999, &names(&["x.png"])).is_err());
+
+        // Dissolving a group frees its images for the sweep.
+        db.add_group_images(g.id, &names(&["x.png"])).unwrap();
+        db.delete_group(g.id).unwrap();
         assert!(db.group_images().unwrap().is_empty());
-        assert!(db.set_group_image(999, None).is_err());
     }
 
     #[test]
