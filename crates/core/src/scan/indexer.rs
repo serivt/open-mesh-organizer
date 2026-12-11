@@ -438,6 +438,8 @@ mod tests {
         // Notified at least once; give the throttled notification time to land.
         thread::sleep(NOTIFY_INTERVAL * 2);
         assert!(events.changes.load(Ordering::SeqCst) > 0);
-        fs::remove_dir_all(&dir).unwrap();
+        // Best effort: the indexer thread keeps the database open for the rest of
+        // the process, and Windows refuses to delete open files.
+        let _ = fs::remove_dir_all(&dir);
     }
 }
