@@ -2565,7 +2565,7 @@ dependencies = [
 
 [[package]]
 name = "omo-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "notify-debouncer-full",
@@ -2597,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "open-mesh-organizer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "omo-core",
  "serde",

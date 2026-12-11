@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
 ### Added
 
 - ChiTuBox project files (`.ctp`): viewer with supports (`S` hides them), sizes, and
@@ -51,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tags follow files moved or renamed outside the app.
 - Windows installer and portable `.exe` attached to each GitHub release.
 
-[unreleased]: https://github.com/serivt/open-mesh-organizer/compare/v0.2.0...HEAD
+[unreleased]: https://github.com/serivt/open-mesh-organizer/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/serivt/open-mesh-organizer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/serivt/open-mesh-organizer/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/serivt/open-mesh-organizer/releases/tag/v0.1.0
