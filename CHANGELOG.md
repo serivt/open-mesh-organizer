@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The tag list scrolls on its own and has a search box, so long lists no longer scroll the whole sidebar.
 - Model names are shown without the file extension; the format badge already tells it.
 
 ## [0.1.0] - 2026-12-11
