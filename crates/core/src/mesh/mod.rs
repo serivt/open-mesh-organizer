@@ -39,7 +39,7 @@ impl TriangleSource for Mesh {
     }
 
     fn for_each_triangle(&self, f: &mut dyn FnMut(&Triangle)) {
-        for c in self.positions.chunks_exact(9) {
+        for c in self.positions.as_chunks::<9>().0 {
             f(&[[c[0], c[1], c[2]], [c[3], c[4], c[5]], [c[6], c[7], c[8]]]);
         }
     }

@@ -367,9 +367,11 @@ mod tests {
         let img = draw(&cube([0.0; 3], [10.0; 3]), 128, 1);
         let mut shades: Vec<[u8; 4]> = img
             .pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[3] == 255)
-            .map(|p| [p[0], p[1], p[2], p[3]])
+            .copied()
             .collect();
         shades.sort();
         shades.dedup();
@@ -384,7 +386,9 @@ mod tests {
         let soft = draw(&mesh, 64, 3);
         let partial = |img: &Image| {
             img.pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| p[3] > 0 && p[3] < 255)
                 .count()
         };
@@ -400,7 +404,7 @@ mod tests {
         m.push(&[[f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
         m.push(&[[f32::INFINITY, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
         let img = draw(&m, 32, 2);
-        assert!(img.pixels.chunks_exact(4).all(|p| p[3] == 0));
+        assert!(img.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0));
     }
 
     #[test]

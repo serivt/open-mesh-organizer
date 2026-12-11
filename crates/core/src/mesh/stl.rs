@@ -33,7 +33,7 @@ impl TriangleSource for BinaryStl<'_> {
     }
 
     fn for_each_triangle(&self, f: &mut dyn FnMut(&Triangle)) {
-        for rec in self.records.chunks_exact(RECORD_LEN) {
+        for rec in self.records.as_chunks::<RECORD_LEN>().0 {
             // Skip the 12-byte facet normal: it is often wrong, and we recompute it.
             let v = |i: usize| {
                 let o = 12 + i * 4;
