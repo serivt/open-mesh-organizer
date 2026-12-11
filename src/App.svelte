@@ -12,12 +12,14 @@
     Progress,
     Root,
     Selection,
+    SortKey,
     Tag,
     TagEdit,
   } from './lib/types';
   import Sidebar from './components/Sidebar.svelte';
   import Grid from './components/Grid.svelte';
   import FormatList from './components/FormatList.svelte';
+  import SortBar from './components/SortBar.svelte';
   import TagList from './components/TagList.svelte';
   import TagPicker from './components/TagPicker.svelte';
   import RenameDialog from './components/RenameDialog.svelte';
@@ -39,7 +41,38 @@
   let searchText = $state('');
   let searchBox: HTMLInputElement;
 
-  const filter: Filter = $derived({ ...selection, text: searchText, tagIds: tagFilter, formats: formatFilter });
+  /** The chosen order is remembered on this machine; storage may be unavailable. */
+  const SORT_KEY = 'omo.sort';
+  let order = $state.raw<{ sort: SortKey; descending: boolean }>(loadOrder());
+
+  function loadOrder(): { sort: SortKey; descending: boolean } {
+    try {
+      const saved = JSON.parse(localStorage.getItem(SORT_KEY) ?? 'null');
+      if (['name', 'size', 'modified'].includes(saved?.sort)) {
+        return { sort: saved.sort, descending: saved.descending === true };
+      }
+    } catch {
+      // Fall through to the default.
+    }
+    return { sort: 'name', descending: false };
+  }
+
+  function setOrder(sort: SortKey, descending: boolean) {
+    order = { sort, descending };
+    try {
+      localStorage.setItem(SORT_KEY, JSON.stringify(order));
+    } catch {
+      // Not remembered, still applied.
+    }
+  }
+
+  const filter: Filter = $derived({
+    ...selection,
+    ...order,
+    text: searchText,
+    tagIds: tagFilter,
+    formats: formatFilter,
+  });
 
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
@@ -265,6 +298,7 @@
         <button onclick={addFolder}>Add folder…</button>
       </div>
     {:else}
+      <SortBar sort={order.sort} descending={order.descending} onchange={setOrder} />
       <Grid
         {filter}
         {tags}
@@ -361,11 +395,14 @@
   }
 
   main {
+    display: grid;
+    grid-template-rows: 34px minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
   }
 
   .empty {
+    grid-row: 1 / -1;
     height: 100%;
     display: flex;
     flex-direction: column;

@@ -72,6 +72,8 @@
       text: filter.text,
       tagIds: filter.tagIds,
       formats: filter.formats,
+      sort: filter.sort,
+      descending: filter.descending,
     };
     try {
       const results = await Promise.all(
@@ -107,6 +109,8 @@
     filter.text;
     filter.tagIds.join();
     filter.formats.join();
+    filter.sort;
+    filter.descending;
     untrack(() => {
       generation++;
       inFlight.clear();

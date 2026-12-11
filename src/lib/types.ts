@@ -81,7 +81,9 @@ export interface Selection {
   dir: string | null;
 }
 
-/** Everything that narrows the grid. */
+export type SortKey = 'name' | 'size' | 'modified';
+
+/** Everything that narrows or orders the grid. */
 export interface Filter extends Selection {
   /** Words matched against name, folder and tags; all must match. */
   text: string;
@@ -89,6 +91,9 @@ export interface Filter extends Selection {
   tagIds: number[];
   /** Models may have any of these formats; empty means all. */
   formats: ModelFormat[];
+  /** `modified` is the modification time on disk. */
+  sort: SortKey;
+  descending: boolean;
 }
 
 /** A context menu entry, or a divider. */
