@@ -21,11 +21,12 @@ pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
 
 /// Schema steps in order; `user_version` is how many have been applied.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("schema.sql"),
     include_str!("migrate_2.sql"),
     include_str!("migrate_3.sql"),
     include_str!("migrate_4.sql"),
+    include_str!("migrate_5.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -91,6 +92,8 @@ pub struct ModelQuery {
     pub text: Option<String>,
     /// Models must carry every one of these tags.
     pub tag_ids: Vec<i64>,
+    /// Only favorite models.
+    pub favorites: bool,
     /// Format names ("stl", "3mf"); models may have any of them. Empty means all.
     pub formats: Vec<String>,
     /// Only the parts of this group.
@@ -132,6 +135,7 @@ pub struct ModelSummary {
     pub dims: Option<[f64; 3]>,
     pub has_thumb: bool,
     pub tag_ids: Vec<i64>,
+    pub favorite: bool,
     /// False for a part shown only because another part of its group matched.
     pub matched: bool,
     /// Set when the model is in a group with at least two parts on disk.
@@ -354,12 +358,13 @@ impl Db {
             )?;
             tx.execute("DELETE FROM search WHERE rowid = ?1", [id])?;
             // The content may already be indexed elsewhere (moved to another
-            // root, or a copy): hand this row's tags to it.
+            // root, or a copy): hand this row's tags and favorite mark to it.
             let twin: Option<i64> = tx
                 .query_row(
                     "SELECT p.id FROM files m JOIN files p ON p.hash = m.hash
                      WHERE m.id = ?1 AND p.id != m.id AND p.status IN (1, 2)
-                       AND EXISTS (SELECT 1 FROM file_tags WHERE file_id = m.id)
+                       AND (m.favorite OR EXISTS (SELECT 1 FROM file_tags WHERE file_id = m.id))
+                       AND NOT p.favorite
                        AND NOT EXISTS (SELECT 1 FROM file_tags WHERE file_id = p.id)
                      LIMIT 1",
                     [id],
@@ -546,7 +551,8 @@ impl Db {
                             OR (p.name COLLATE NOCASE = f.name COLLATE NOCASE AND p.id < f.id))),
                     s.in_view,
                     (SELECT group_concat(image) FROM
-                       (SELECT image FROM group_images WHERE group_id = f.group_id ORDER BY position))
+                       (SELECT image FROM group_images WHERE group_id = f.group_id ORDER BY position)),
+                    f.favorite
              FROM shown s JOIN files f ON f.id = s.id
              LEFT JOIN meshes m ON m.hash = f.hash
              LEFT JOIN model_groups g ON g.id = f.group_id
@@ -584,6 +590,7 @@ impl Db {
                     },
                     has_thumb: matches!(thumb, Some(1 | 2)),
                     tag_ids: parse_ids(tag_ids),
+                    favorite: r.get(22)?,
                     matched: r.get(15)?,
                     group: match group_id {
                         Some(id) if group_size >= 2 => Some(GroupInfo {
@@ -694,6 +701,27 @@ impl Db {
         tx.execute("DELETE FROM tags WHERE id = ?1", [id])?;
         reindex(&tx, &files)?;
         tx.commit()
+    }
+
+    /// Marks or unmarks several models as favorites.
+    pub fn set_favorite(&mut self, file_ids: &[i64], favorite: bool) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut update = tx.prepare("UPDATE files SET favorite = ?2 WHERE id = ?1")?;
+            for id in file_ids {
+                update.execute(params![id, favorite])?;
+            }
+        }
+        tx.commit()
+    }
+
+    /// Favorite models currently on disk.
+    pub fn favorite_count(&self) -> Result<i64> {
+        self.conn.query_row(
+            "SELECT count(*) FROM files WHERE favorite AND status != 3",
+            [],
+            |r| r.get(0),
+        )
     }
 
     /// Adds and removes tags on several models at once.
@@ -824,9 +852,10 @@ fn merge_into(tx: &Transaction, keep: i64, from: i64) -> Result<()> {
             ))
         },
     )?;
-    // A group set on either row is kept.
+    // A group or favorite mark set on either row is kept.
     tx.execute(
-        "UPDATE files SET group_id = coalesce(group_id, (SELECT group_id FROM files WHERE id = ?2))
+        "UPDATE files SET group_id = coalesce(group_id, (SELECT group_id FROM files WHERE id = ?2)),
+                favorite = favorite OR (SELECT favorite FROM files WHERE id = ?2)
          WHERE id = ?1",
         [keep, from],
     )?;
@@ -860,7 +889,7 @@ type Conditions = (String, Vec<Value>);
 struct Filter {
     /// Folder, format, group and presence: what can be shown at all.
     narrow: Conditions,
-    /// Text and tags: what matches. A match brings in its whole group.
+    /// Text, tags and favorites: what matches. A match brings in its whole group.
     select: Option<Conditions>,
 }
 
@@ -944,6 +973,9 @@ fn model_filter(q: &ModelQuery) -> Filter {
             tags.len()
         ));
         args.extend(tags.into_iter().map(Value::from));
+    }
+    if q.favorites {
+        sql.push("f.favorite".into());
     }
     let select = (!sql.is_empty()).then(|| (sql.join(" AND "), args));
     Filter { narrow, select }
@@ -1410,6 +1442,54 @@ mod tests {
         db.set_tags(&[ids["hook"]], &[tag.id], &[]).unwrap();
         assert_eq!(find(&db, "gift", &[]), ["hook.stl"]);
         assert_eq!(find(&db, "gi", &[]), ["hook.stl"], "short words also match tags");
+    }
+
+    #[test]
+    fn favorites_filter_count_and_follow_moves() {
+        let mut db = Db::open_in_memory().unwrap();
+        let ids = library(&mut db);
+        db.set_favorite(&[ids["hook"], ids["benchy"]], true).unwrap();
+        let favorites = |db: &Db, text: &str| -> Vec<String> {
+            let q = ModelQuery {
+                text: Some(text.into()),
+                favorites: true,
+                limit: 50,
+                ..Default::default()
+            };
+            db.query_models(&q)
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|m| m.name)
+                .collect()
+        };
+        assert_eq!(favorites(&db, ""), ["benchy.stl", "hook.stl"]);
+        assert_eq!(favorites(&db, "toys"), ["benchy.stl"], "combines with search");
+        assert_eq!(db.favorite_count().unwrap(), 2);
+        assert!(all(&db).iter().any(|m| m.name == "hook.stl" && m.favorite));
+
+        db.set_favorite(&[ids["benchy"]], false).unwrap();
+        assert_eq!(favorites(&db, ""), ["hook.stl"]);
+
+        // Moved outside the app: the mark stays with the content.
+        let root = db.roots().unwrap()[0].clone();
+        let moved = vec![
+            found("toys/Dragon_v2.stl", 1),
+            found("toys/benchy.stl", 2),
+            found("home/vase 50%.stl", 3),
+            found("shelf/hook.stl", 4),
+        ];
+        let jobs = scan(&mut db, &root, moved);
+        finish(&mut db, &jobs, |j| j.size as u8);
+        assert_eq!(favorites(&db, ""), ["hook.stl"]);
+        assert!(
+            all(&db)
+                .iter()
+                .any(|m| m.rel_path == "shelf/hook.stl" && m.id == ids["hook"])
+        );
+
+        db.file_trashed(ids["hook"]).unwrap();
+        assert_eq!(db.favorite_count().unwrap(), 0, "missing files are not counted");
     }
 
     #[test]

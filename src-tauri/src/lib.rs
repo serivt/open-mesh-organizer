@@ -136,6 +136,21 @@ fn set_tags(state: State<AppState>, file_ids: Vec<i64>, add: Vec<i64>, remove: V
 }
 
 #[tauri::command(async)]
+fn set_favorite(state: State<AppState>, file_ids: Vec<i64>, favorite: bool) -> CmdResult<()> {
+    state
+        .db
+        .lock()
+        .map_err(err)?
+        .set_favorite(&file_ids, favorite)
+        .map_err(err)
+}
+
+#[tauri::command(async)]
+fn favorite_count(state: State<AppState>) -> CmdResult<i64> {
+    state.db.lock().map_err(err)?.favorite_count().map_err(err)
+}
+
+#[tauri::command(async)]
 fn list_groups(state: State<AppState>) -> CmdResult<Vec<Group>> {
     state.db.lock().map_err(err)?.groups().map_err(err)
 }
@@ -450,6 +465,8 @@ pub fn run() {
             rename_tag,
             delete_tag,
             set_tags,
+            set_favorite,
+            favorite_count,
             list_groups,
             create_group,
             add_to_group,
