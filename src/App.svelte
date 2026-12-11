@@ -206,7 +206,7 @@
 {#if viewing}
   <!-- Loaded on first use: three.js is most of the bundle and startup should be instant. -->
   {#await import('./components/Viewer.svelte') then { default: Viewer }}
-    <Viewer model={viewing} onclose={() => (viewing = null)} />
+    <Viewer model={viewing} {tags} onclose={() => (viewing = null)} />
   {/await}
 {/if}
 

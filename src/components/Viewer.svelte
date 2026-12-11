@@ -1,16 +1,20 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { meshUrl } from '../lib/api';
-  import type { ModelSummary } from '../lib/types';
+  import type { ModelSummary, Tag } from '../lib/types';
+  import TagChips from './TagChips.svelte';
   import { loadMesh, type MeshData } from '../viewer/meshData';
   import { ModelScene } from '../viewer/scene';
 
   interface Props {
     model: ModelSummary;
+    tags: Tag[];
     onclose: () => void;
   }
 
-  let { model, onclose }: Props = $props();
+  let { model, tags, onclose }: Props = $props();
+
+  const tagsById = $derived(new Map(tags.map((t) => [t.id, t])));
 
   let canvas: HTMLCanvasElement;
   let scene: ModelScene | null = null;
@@ -70,6 +74,9 @@
       <strong>{model.name}</strong>
       <span class="path">{model.relPath}</span>
     </div>
+    {#if model.tagIds.length > 0}
+      <div class="tags"><TagChips tagIds={model.tagIds} {tagsById} /></div>
+    {/if}
     <button onclick={() => scene?.frame()} title="Frame model (F)">Frame</button>
     <button onclick={onclose} title="Close (Esc or Space)">Close</button>
   </header>
@@ -147,6 +154,12 @@
     align-items: baseline;
     white-space: nowrap;
     overflow: hidden;
+  }
+
+  .tags {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 40%;
   }
 
   .path {
