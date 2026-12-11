@@ -29,6 +29,9 @@ A lightweight, local organizer and viewer for STL, 3MF, OBJ and ChiTuBox project
   sidebar to filter; several tags narrow the results.
 - Favorites: press `F`, click the star on a card or right-click a model. Favorites in the
   sidebar shows them all; it combines with tags, formats and search.
+- Duplicates: identical files in different places are marked `×2`, `×3`… Duplicates in the
+  sidebar lists them with their folders, largest first, and how much space the extra
+  copies take.
 - Right-click a model to open it, open it in its default app or in a program you choose
   (your slicers are remembered for next time), show it in Finder/Explorer, copy its path,
   edit tags, rename it (`F2`) or move it to the trash (`Delete`, or Cmd+Backspace on
