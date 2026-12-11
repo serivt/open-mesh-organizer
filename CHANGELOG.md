@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Sort the grid by name, size or date modified.
 
+### Changed
+
+- Model names are shown without the file extension; the format badge already tells it.
+
 ## [0.1.0] - 2026-12-11
 
 ### Added
