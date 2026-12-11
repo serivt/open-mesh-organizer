@@ -34,6 +34,11 @@ export const deleteTag = (id: number) => invoke<void>('delete_tag', { id });
 export const setTags = (fileIds: number[], add: number[], remove: number[]) =>
   invoke<void>('set_tags', { fileIds, add, remove });
 
+export const setFavorite = (fileIds: number[], favorite: boolean) =>
+  invoke<void>('set_favorite', { fileIds, favorite });
+/** Favorite models currently on disk. */
+export const favoriteCount = () => invoke<number>('favorite_count');
+
 export const listGroups = () => invoke<Group[]>('list_groups');
 export const createGroup = (name: string, fileIds: number[]) => invoke<Group>('create_group', { name, fileIds });
 export const addToGroup = (groupId: number, fileIds: number[]) =>

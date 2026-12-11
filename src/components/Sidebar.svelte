@@ -10,6 +10,8 @@
     roots: Root[];
     trees: Record<number, FolderNode>;
     selection: Selection;
+    /** Favorite models on disk. */
+    favoriteCount: number;
     onselect: (s: Selection) => void;
     onadd: () => void;
     onremove: (root: Root) => void;
@@ -31,6 +33,7 @@
     roots,
     trees,
     selection,
+    favoriteCount,
     onselect,
     onadd,
     onremove,
@@ -90,12 +93,21 @@
 
     <button
       class="row"
-      class:selected={selection.rootId === null}
+      class:selected={selection.rootId === null && !selection.favorites}
       onclick={() => onselect({ rootId: null, dir: null })}
     >
       <span class="name">All models</span>
       <span class="size">{formatBytes(totalSize)}</span>
       <span class="count">{total}</span>
+    </button>
+
+    <button
+      class="row"
+      class:selected={selection.favorites}
+      onclick={() => onselect({ rootId: null, dir: null, favorites: true })}
+    >
+      <span class="name"><span class="star">★</span> Favorites</span>
+      <span class="count">{favoriteCount}</span>
     </button>
 
     {#each roots as root (root.id)}
@@ -186,6 +198,10 @@
 
   .root .row {
     font-weight: 600;
+  }
+
+  .star {
+    color: var(--favorite);
   }
 
   .remove {

@@ -48,6 +48,7 @@ export interface ModelSummary {
   dims: [number, number, number] | null;
   hasThumb: boolean;
   tagIds: number[];
+  favorite: boolean;
   /** False for a part shown only because another part of its group matched. */
   matched: boolean;
   /** Set when the model is in a group with at least two parts on disk. */
@@ -125,6 +126,8 @@ export interface Progress {
 export interface Selection {
   rootId: number | null;
   dir: string | null;
+  /** Only favorites, from every folder. */
+  favorites?: boolean;
 }
 
 export type SortKey = 'name' | 'size' | 'modified';
@@ -166,6 +169,7 @@ export interface ModelActions {
   /** Make a new group of the models, or add them to an existing one. */
   group: (models: ModelSummary[]) => void;
   removeFromGroup: (models: ModelSummary[]) => void;
+  setFavorite: (models: ModelSummary[], favorite: boolean) => void;
   renameGroup: (group: GroupInfo) => void;
   dissolveGroup: (group: GroupInfo) => void;
   /** Pick pictures for the group, starting in the folder of `near`. */

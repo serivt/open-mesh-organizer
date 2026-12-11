@@ -76,6 +76,7 @@
       dir: filter.dir,
       text: filter.text,
       tagIds: filter.tagIds,
+      favorites: filter.favorites ?? false,
       formats: filter.formats,
       sort: filter.sort,
       descending: filter.descending,
@@ -115,6 +116,7 @@
     filter.dir;
     filter.text;
     filter.tagIds.join();
+    filter.favorites;
     filter.formats.join();
     filter.sort;
     filter.descending;
@@ -211,6 +213,20 @@
     marked = next;
   }
 
+  /** Marks the models as favorites, or unmarks them if all already are. */
+  function toggleFavorite(models: ModelSummary[]) {
+    actions.setFavorite(models, !models.every((m) => m.favorite));
+  }
+
+  /** Star on a card: acts on the whole selection if the card is part of it. */
+  function starCard(index: number, m: ModelSummary) {
+    if (!marked.has(m.id)) {
+      selected = index;
+      marked = new Map([[m.id, m]]);
+    }
+    toggleFavorite([...marked.values()]);
+  }
+
   async function trash(models: ModelSummary[]) {
     if (await actions.trash(models)) marked = new Map();
   }
@@ -254,6 +270,11 @@
         { label: revealLabel, disabled: !one, run: () => actions.reveal(one!) },
         { label: models.length > 1 ? 'Copy paths' : 'Copy path', run: () => actions.copyPath(models) },
         'separator',
+        {
+          label: models.every((x) => x.favorite) ? 'Remove from favorites' : 'Add to favorites',
+          hint: 'F',
+          run: () => toggleFavorite(models),
+        },
         { label: 'Edit tags…', hint: 'T', run: () => actions.tag(models) },
         { label: 'Rename…', hint: 'F2', disabled: !one, run: () => actions.rename(one!) },
         'separator',
@@ -276,6 +297,9 @@
     } else if ((e.key === 't' || e.key === 'T') && marked.size > 0 && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       actions.tag([...marked.values()]);
+    } else if ((e.key === 'f' || e.key === 'F') && marked.size > 0 && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault();
+      toggleFavorite([...marked.values()]);
     } else if ((e.key === 'g' || e.key === 'G') && (e.metaKey || e.ctrlKey) && marked.size > 0) {
       e.preventDefault();
       actions.group([...marked.values()]);
@@ -303,7 +327,13 @@
   onscroll={() => (scrollTop = viewport.scrollTop)}
 >
   {#if loaded && total === 0}
-    <p class="empty">{filtering ? 'No models match.' : 'No models here yet.'}</p>
+    <p class="empty">
+      {filtering
+        ? 'No models match.'
+        : filter.favorites
+          ? 'No favorites yet. Press F or right-click a model to add one.'
+          : 'No models here yet.'}
+    </p>
   {/if}
   <div class="spacer" style:height="{rows > 0 ? rows * ROW_H - GAP + 2 * PAD : 0}px">
     {#each visible as index (index)}
@@ -373,6 +403,19 @@
                 }}
                 ondblclick={(e) => e.stopPropagation()}
                 onkeydown={() => {}}>#</span
+              >
+              <span
+                class="star"
+                class:on={m.favorite}
+                role="button"
+                tabindex="-1"
+                title={m.favorite ? 'Remove from favorites (F)' : 'Add to favorites (F)'}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  starCard(index, m);
+                }}
+                ondblclick={(e) => e.stopPropagation()}
+                onkeydown={() => {}}>{m.favorite ? '★' : '☆'}</span
               >
             </div>
             <div class="name">{displayName(m.name)}</div>
@@ -504,7 +547,8 @@
     position: absolute;
     left: 4px;
     bottom: 4px;
-    max-width: calc(100% - 8px);
+    /* Leaves room for the star. */
+    max-width: calc(100% - 32px);
     padding: 1px 5px;
     border-radius: 3px;
     font-size: 10px;
@@ -548,6 +592,36 @@
 
   .tag-button:hover {
     color: var(--accent);
+  }
+
+  .star {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    width: 20px;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 3px;
+    font-size: 13px;
+    color: var(--muted);
+    background: var(--card);
+    visibility: hidden;
+  }
+
+  .star.on {
+    color: var(--favorite);
+    visibility: visible;
+  }
+
+  .card:hover .star,
+  .card.selected .star {
+    visibility: visible;
+  }
+
+  .star:hover {
+    color: var(--favorite);
   }
 
   .tags {

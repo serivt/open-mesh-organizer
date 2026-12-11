@@ -50,6 +50,7 @@
   );
   let tags = $state.raw<Tag[]>([]);
   let tagFilter = $state.raw<number[]>([]);
+  let favoriteCount = $state(0);
   let formats = $state.raw<FormatCount[]>([]);
   let formatFilter = $state.raw<ModelFormat[]>([]);
   /** What the search box shows; `searchText` follows it after a short pause. */
@@ -116,6 +117,7 @@
       tagFilter = tagFilter.filter((id) => tags.some((t) => t.id === id));
     }
     formats = await api.formatCounts();
+    favoriteCount = await api.favoriteCount();
     roots = await api.listRoots();
     const entries = await Promise.all(roots.map(async (r) => [r.id, await api.folderTree(r.id)] as const));
     trees = Object.fromEntries(entries);
@@ -303,6 +305,8 @@
     trash: trashModels,
     group: groupModels,
     removeFromGroup: (models) => mutate(() => api.removeFromGroup(models.map((m) => m.id))).catch(() => {}),
+    setFavorite: (models, favorite) =>
+      mutate(() => api.setFavorite(models.map((m) => m.id), favorite)).catch(() => {}),
     renameGroup: (g) => (renamingGroup = g),
     dissolveGroup,
     addGroupImages,
@@ -389,6 +393,7 @@
     {roots}
     {trees}
     {selection}
+    {favoriteCount}
     onselect={(s) => (selection = s)}
     onadd={addFolder}
     onremove={removeFolder}
