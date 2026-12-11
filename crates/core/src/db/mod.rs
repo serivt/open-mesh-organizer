@@ -591,6 +591,53 @@ impl Db {
             .optional()
             .map(|row| row.and_then(|(path, format)| Some((path, Format::from_i64(format)?))))
     }
+
+    /// Records a rename the app just made, so the row (and its tags) follows at once
+    /// instead of waiting for the watcher to match it by hash.
+    pub fn file_renamed(&mut self, id: i64, new_name: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let (root_id, dir): (i64, String) =
+            tx.query_row("SELECT root_id, dir FROM files WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        let rel_path = if dir.is_empty() {
+            new_name.to_string()
+        } else {
+            format!("{dir}/{new_name}")
+        };
+        // A missing file that used to have this name is gone for good now.
+        tx.execute(
+            "DELETE FROM files WHERE root_id = ?1 AND rel_path = ?2 AND status = 3 AND id != ?3",
+            params![root_id, rel_path, id],
+        )?;
+        // If the watcher indexed the new path first, leave it: the old row is
+        // matched to it by hash once processed.
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM files WHERE root_id = ?1 AND rel_path = ?2 AND id != ?3)",
+            params![root_id, rel_path, id],
+            |r| r.get(0),
+        )?;
+        if !taken {
+            tx.execute(
+                "UPDATE files SET rel_path = ?2, name = ?3 WHERE id = ?1",
+                params![id, rel_path, new_name],
+            )?;
+            index_search(&tx, id)?;
+        }
+        tx.commit()
+    }
+
+    /// Records that the app moved a file to the trash. The row stays as missing,
+    /// so restoring the file brings its tags back.
+    pub fn file_trashed(&mut self, id: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE files SET status = 3, missing_since = ?2 WHERE id = ?1",
+            params![id, now()],
+        )?;
+        tx.execute("DELETE FROM search WHERE rowid = ?1", [id])?;
+        tx.commit()
+    }
 }
 
 /// Moves the location of row `from` onto row `keep` and deletes `from`.
@@ -1242,6 +1289,61 @@ mod tests {
         assert_eq!(toys, expected);
         // Paging does not apply: a folder is tagged as a whole.
         assert_eq!(db.tag_targets(&q("")).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn renamed_files_keep_their_row_and_tags() {
+        let mut db = Db::open_in_memory().unwrap();
+        let root = db.add_root("/r").unwrap();
+        let jobs = scan(
+            &mut db,
+            &root,
+            vec![found("toys/old.stl", 1), found("toys/ghost.stl", 2)],
+        );
+        finish(&mut db, &jobs, |j| j.size as u8);
+        let id = jobs[0].file_id;
+        let tag = db.create_tag("red").unwrap();
+        db.set_tags(&[id], &[tag.id], &[]).unwrap();
+        // ghost.stl vanishes; its name is free again.
+        scan(&mut db, &root, vec![found("toys/old.stl", 1)]);
+
+        db.file_renamed(id, "ghost.stl").unwrap();
+        let models = all(&db);
+        assert_eq!(models.len(), 1);
+        assert_eq!(
+            (models[0].id, models[0].rel_path.as_str()),
+            (id, "toys/ghost.stl")
+        );
+        assert_eq!(models[0].tag_ids, vec![tag.id]);
+        // The next scan sees the same path, size and mtime: nothing to do.
+        assert!(scan(&mut db, &root, vec![found("toys/ghost.stl", 1)]).is_empty());
+        let search = |text: &str| {
+            db.query_models(&ModelQuery {
+                text: Some(text.into()),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap()
+            .total
+        };
+        assert_eq!((search("ghost"), search("old")), (1, 0));
+    }
+
+    #[test]
+    fn trashed_files_hide_but_keep_tags_for_a_restore() {
+        let mut db = Db::open_in_memory().unwrap();
+        let root = db.add_root("/r").unwrap();
+        let jobs = scan(&mut db, &root, vec![found("a.stl", 1)]);
+        finish(&mut db, &jobs, |_| 7);
+        let tag = db.create_tag("red").unwrap();
+        db.set_tags(&[jobs[0].file_id], &[tag.id], &[]).unwrap();
+
+        db.file_trashed(jobs[0].file_id).unwrap();
+        assert!(all(&db).is_empty());
+        // Put back from the trash: same content shows up again.
+        let jobs = scan(&mut db, &root, vec![found("a.stl", 1)]);
+        finish(&mut db, &jobs, |_| 7);
+        assert_eq!(all(&db)[0].tag_ids, vec![tag.id]);
     }
 
     #[test]
