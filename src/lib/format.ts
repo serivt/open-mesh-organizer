@@ -16,3 +16,6 @@ export function formatBytes(bytes: number): string {
   const text = unit > 0 && n < 10 ? n.toFixed(1).replace(/\.0$/, '') : Math.round(n).toString();
   return `${text} ${UNITS[unit]}`;
 }
+
+/** A model's file name without its .stl/.3mf extension; the format is shown apart. */
+export const displayName = (fileName: string) => fileName.replace(/\.(stl|3mf)$/i, '');

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import * as api from './lib/api';
+  import { displayName } from './lib/format';
   import { absolutePath, trashName } from './lib/platform';
   import type {
     Filter,
@@ -152,7 +153,7 @@
   }
 
   function tagModels(models: ModelSummary[]) {
-    tagging = { targets: models, label: models.length === 1 ? models[0].name : `${models.length} models` };
+    tagging = { targets: models, label: models.length === 1 ? displayName(models[0].name) : `${models.length} models` };
   }
 
   async function tagFolder(rootId: number, dir: string, name: string) {

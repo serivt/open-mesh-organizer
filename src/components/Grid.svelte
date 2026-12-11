@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import * as api from '../lib/api';
-  import { formatBytes } from '../lib/format';
+  import { displayName, formatBytes } from '../lib/format';
   import { isTrashKey, revealLabel, trashHint, trashName } from '../lib/platform';
   import ContextMenu from './ContextMenu.svelte';
   import TagChips from './TagChips.svelte';
@@ -291,7 +291,7 @@
                 onkeydown={() => {}}>#</span
               >
             </div>
-            <div class="name">{m.name}</div>
+            <div class="name">{displayName(m.name)}</div>
             <div class="meta">
               <span class="dims">{m.dims ? formatDims(m.dims) : ''}</span>
               <span class="bytes">{formatBytes(m.size)}</span>

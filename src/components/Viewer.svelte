@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { meshUrl } from '../lib/api';
+  import { displayName } from '../lib/format';
   import type { ModelSummary, Tag } from '../lib/types';
   import TagChips from './TagChips.svelte';
   import { loadMesh, type MeshData } from '../viewer/meshData';
@@ -68,10 +69,10 @@
 
 <svelte:window {onkeydown} />
 
-<div class="overlay" role="dialog" aria-modal="true" aria-label={model.name}>
+<div class="overlay" role="dialog" aria-modal="true" aria-label={displayName(model.name)}>
   <header>
     <div class="title">
-      <strong>{model.name}</strong>
+      <strong>{displayName(model.name)}</strong>
       <span class="path">{model.relPath}</span>
     </div>
     {#if model.tagIds.length > 0}
