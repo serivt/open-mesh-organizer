@@ -1,6 +1,6 @@
 [package]
 name = "open-mesh-organizer"
-description = "Lightweight local organizer and viewer for STL and 3MF files"
+description = "Lightweight local organizer and viewer for STL, 3MF and OBJ files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

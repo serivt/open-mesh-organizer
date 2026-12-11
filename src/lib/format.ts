@@ -17,5 +17,5 @@ export function formatBytes(bytes: number): string {
   return `${text} ${UNITS[unit]}`;
 }
 
-/** A model's file name without its .stl/.3mf extension; the format is shown apart. */
-export const displayName = (fileName: string) => fileName.replace(/\.(stl|3mf)$/i, '');
+/** A model's file name without its extension; the format is shown apart. */
+export const displayName = (fileName: string) => fileName.replace(/\.(stl|3mf|obj)$/i, '');

@@ -21,7 +21,7 @@ export interface ModelQuery extends Filter {
   limit: number;
 }
 
-export type ModelFormat = 'stl' | '3mf';
+export type ModelFormat = 'stl' | '3mf' | 'obj';
 
 export interface FormatCount {
   format: ModelFormat;
