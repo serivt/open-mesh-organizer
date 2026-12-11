@@ -15,6 +15,8 @@ export class ModelScene {
   private camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 1000);
   private controls: OrbitControls;
   private model: THREE.Group | null = null;
+  private supports: THREE.Mesh[] = [];
+  private showSupports = true;
   private bed: THREE.GridHelper | null = null;
   private resize: ResizeObserver;
   private frameRequest = 0;
@@ -58,29 +60,22 @@ export class ModelScene {
     if (parts.length === 0) return;
     // Bounds come from Rust; scanning millions of vertices again here is wasted time.
     const box = new THREE.Box3();
-    for (const { data } of parts) {
-      box.union(new THREE.Box3(new THREE.Vector3(...data.min), new THREE.Vector3(...data.max)));
+    // Supports reach the plate, so they set where the bed is.
+    for (const mesh of parts.flatMap(({ data }) => (data.supports ? [data, data.supports] : [data]))) {
+      box.union(new THREE.Box3(new THREE.Vector3(...mesh.min), new THREE.Vector3(...mesh.max)));
     }
     const size = box.getSize(new THREE.Vector3());
     const center = new THREE.Vector3((box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, box.min.z);
 
     this.model = new THREE.Group();
     for (const { data, color } of parts) {
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-      const own = new THREE.Box3(new THREE.Vector3(...data.min), new THREE.Vector3(...data.max));
-      geometry.boundingBox = own;
-      geometry.boundingSphere = own.getBoundingSphere(new THREE.Sphere());
-      const material = new THREE.MeshStandardMaterial({
-        color: color ?? 0x8fa1bd,
-        roughness: 0.7,
-        metalness: 0.05,
-        // Normals are not sent: shade from screen-space derivatives.
-        flatShading: true,
-        // STL winding is often inconsistent.
-        side: THREE.DoubleSide,
-      });
-      this.model.add(new THREE.Mesh(geometry, material));
+      this.model.add(meshOf(data, color ?? 0x8fa1bd));
+      if (data.supports) {
+        const supports = meshOf(data.supports, 0xc4cad4);
+        supports.visible = this.showSupports;
+        this.supports.push(supports);
+        this.model.add(supports);
+      }
     }
     // Rest the model on the bed, centred.
     this.model.position.set(-center.x, -center.y, -center.z);
@@ -98,6 +93,12 @@ export class ModelScene {
     this.height = size.z;
     this.radius = Math.max(box.getBoundingSphere(new THREE.Sphere()).radius, 1);
     this.frame();
+  }
+
+  setSupportsVisible(visible: boolean) {
+    this.showSupports = visible;
+    for (const mesh of this.supports) mesh.visible = visible;
+    this.requestRender();
   }
 
   /** Points the camera at the whole model from the default angle. */
@@ -131,6 +132,7 @@ export class ModelScene {
         (child.material as THREE.Material).dispose();
       }
       this.model = null;
+      this.supports = [];
     }
     if (this.bed) {
       this.scene.remove(this.bed);
@@ -158,4 +160,22 @@ export class ModelScene {
       this.renderer.render(this.scene, this.camera);
     });
   }
+}
+
+function meshOf(data: MeshData, color: string | number): THREE.Mesh {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+  const own = new THREE.Box3(new THREE.Vector3(...data.min), new THREE.Vector3(...data.max));
+  geometry.boundingBox = own;
+  geometry.boundingSphere = own.getBoundingSphere(new THREE.Sphere());
+  const material = new THREE.MeshStandardMaterial({
+    color,
+    roughness: 0.7,
+    metalness: 0.05,
+    // Normals are not sent: shade from screen-space derivatives.
+    flatShading: true,
+    // STL winding is often inconsistent.
+    side: THREE.DoubleSide,
+  });
+  return new THREE.Mesh(geometry, material);
 }

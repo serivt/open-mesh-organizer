@@ -9,6 +9,8 @@ export interface MeshData {
   max: Vec3;
   /** 9 floats (three xyz vertices) per triangle. */
   positions: Float32Array;
+  /** Supports stored in a ChiTuBox project, in the model's frame. */
+  supports?: MeshData;
 }
 
 const MAGIC = 'OMOM';
@@ -48,19 +50,27 @@ export async function loadMesh(
 }
 
 export function decode(buffer: ArrayBuffer): MeshData {
-  if (buffer.byteLength < HEADER_LEN) throw new Error('mesh data is truncated');
-  const view = new DataView(buffer);
-  const magic = String.fromCharCode(...new Uint8Array(buffer, 0, 4));
+  const data = block(buffer, 0);
+  // A second block, when present, holds the supports.
+  const end = HEADER_LEN + data.triangles * 36;
+  if (buffer.byteLength > end) data.supports = block(buffer, end);
+  return data;
+}
+
+function block(buffer: ArrayBuffer, offset: number): MeshData {
+  if (buffer.byteLength < offset + HEADER_LEN) throw new Error('mesh data is truncated');
+  const view = new DataView(buffer, offset);
+  const magic = String.fromCharCode(...new Uint8Array(buffer, offset, 4));
   if (magic !== MAGIC) throw new Error('unexpected mesh data');
 
   const triangles = view.getUint32(4, true);
   const f = (i: number) => view.getFloat32(8 + i * 4, true);
-  if (buffer.byteLength < HEADER_LEN + triangles * 36) throw new Error('mesh data is truncated');
+  if (buffer.byteLength < offset + HEADER_LEN + triangles * 36) throw new Error('mesh data is truncated');
   return {
     triangles,
     min: [f(0), f(1), f(2)],
     max: [f(3), f(4), f(5)],
     // Zero-copy view. The payload is little-endian, like every platform we ship on.
-    positions: new Float32Array(buffer, HEADER_LEN, triangles * 9),
+    positions: new Float32Array(buffer, offset + HEADER_LEN, triangles * 9),
   };
 }

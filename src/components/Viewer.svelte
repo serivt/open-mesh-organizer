@@ -38,6 +38,8 @@
   let zoomed = $state<number | null>(null);
   /** Bumped to reload the parts after the group changes. */
   let reload = $state(0);
+  /** Supports stored in ChiTuBox projects; kept while moving between parts. */
+  let showSupports = $state(true);
 
   const group = $derived(current.group);
   // Parts are reloaded after an image change; `current` may be an older copy.
@@ -49,6 +51,7 @@
     const max = [0, 1, 2].map((i) => Math.max(...meshes.map((m) => m.max[i])));
     return [0, 1, 2].map((i) => max[i] - min[i]);
   });
+  const hasSupports = $derived(meshes.some((m) => m.supports));
   const triangles = $derived(
     meshes.length > 0 ? meshes.reduce((n, m) => n + m.triangles, 0) : together ? null : current.triangles,
   );
@@ -57,6 +60,8 @@
     scene = new ModelScene(canvas);
     return () => scene?.dispose();
   });
+
+  $effect(() => scene?.setSupportsVisible(showSupports));
 
   $effect(() => {
     const id = model.group?.id;
@@ -164,6 +169,8 @@
       step(e.key === 'ArrowRight' ? 1 : -1);
     } else if ((e.key === 'a' || e.key === 'A') && parts.length > 1) {
       together = !together;
+    } else if ((e.key === 's' || e.key === 'S') && hasSupports) {
+      showSupports = !showSupports;
     }
   }
 
@@ -293,10 +300,16 @@
     {#if triangles}
       <span>{triangles.toLocaleString()} triangles</span>
     {/if}
+    {#if hasSupports}
+      <label class="toggle" title="Show supports (S)">
+        <input type="checkbox" bind:checked={showSupports} />
+        Supports
+      </label>
+    {/if}
     <span class="hint">
       Drag to rotate · Scroll to zoom · Right-drag to pan · F to frame{parts.length > 1
         ? ' · ←/→ parts · A all parts'
-        : ''}
+        : ''}{hasSupports ? ' · S supports' : ''}
     </span>
   </footer>
 </div>
@@ -410,6 +423,18 @@
 
   .z {
     color: #5a8ee0;
+  }
+
+  .toggle {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  .toggle input {
+    margin: 0;
   }
 
   .hint {
