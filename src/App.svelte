@@ -281,6 +281,18 @@
     if (ok) await mutate(() => api.deleteGroup(group.id)).catch(() => {});
   }
 
+  async function setGroupImage(group: GroupInfo, near: ModelSummary) {
+    await run(async () => {
+      // Reference pictures usually sit next to the models.
+      const root = roots.find((r) => r.id === near.rootId);
+      const folder = root ? absolutePath(root.path, near.relPath.split('/').slice(0, -1).join('/')) : undefined;
+      const path = await api.pickImage(folder);
+      if (!path) return;
+      await api.setGroupImage(group.id, path);
+      version++;
+    });
+  }
+
   const modelActions: ModelActions = {
     open: (m) => (viewing = m),
     openExternal: (m) => run(() => api.openModel(m.id)),
@@ -293,6 +305,8 @@
     removeFromGroup: (models) => mutate(() => api.removeFromGroup(models.map((m) => m.id))).catch(() => {}),
     renameGroup: (g) => (renamingGroup = g),
     dissolveGroup,
+    setGroupImage,
+    removeGroupImage: (g) => mutate(() => api.removeGroupImage(g.id)).catch(() => {}),
   };
 
   function toggleFormatFilter(format: ModelFormat) {
@@ -493,7 +507,13 @@
 {#if viewing}
   <!-- Loaded on first use: three.js is most of the bundle and startup should be instant. -->
   {#await import('./components/Viewer.svelte') then { default: Viewer }}
-    <Viewer model={viewing} {tags} onclose={() => (viewing = null)} />
+    <Viewer
+      model={viewing}
+      {tags}
+      onsetimage={modelActions.setGroupImage}
+      onremoveimage={modelActions.removeGroupImage}
+      onclose={() => (viewing = null)}
+    />
   {/await}
 {/if}
 

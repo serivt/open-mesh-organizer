@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { groupParts, meshUrl, thumbUrl } from '../lib/api';
+  import { groupParts, imageUrl, meshUrl, thumbUrl } from '../lib/api';
   import { displayName } from '../lib/format';
   import { groupColor, partColor } from '../lib/groups';
-  import type { ModelSummary, Tag } from '../lib/types';
+  import type { GroupInfo, ModelSummary, Tag } from '../lib/types';
   import TagChips from './TagChips.svelte';
   import { loadMesh, type MeshData } from '../viewer/meshData';
   import { ModelScene } from '../viewer/scene';
@@ -11,10 +11,13 @@
   interface Props {
     model: ModelSummary;
     tags: Tag[];
+    /** Pick a guide image for the group, starting in the folder of `near`. */
+    onsetimage: (group: GroupInfo, near: ModelSummary) => Promise<void>;
+    onremoveimage: (group: GroupInfo) => Promise<void>;
     onclose: () => void;
   }
 
-  let { model, tags, onclose }: Props = $props();
+  let { model, tags, onsetimage, onremoveimage, onclose }: Props = $props();
 
   const tagsById = $derived(new Map(tags.map((t) => [t.id, t])));
 
@@ -31,8 +34,14 @@
   let progress = $state<number | null>(null);
   let loading = $state(true);
   let error = $state<string | null>(null);
+  /** The guide image shown full size. */
+  let zoomed = $state(false);
+  /** Bumped to reload the parts after the group changes. */
+  let reload = $state(0);
 
   const group = $derived(current.group);
+  // Parts are reloaded after an image change; `current` may be an older copy.
+  const image = $derived(parts.find((p) => p.id === current.id)?.group?.image ?? group?.image ?? null);
   const index = $derived(parts.findIndex((p) => p.id === current.id));
   const size = $derived.by(() => {
     if (meshes.length === 0) return together ? null : current.dims;
@@ -51,7 +60,7 @@
 
   $effect(() => {
     const id = model.group?.id;
-    parts = [];
+    reload;
     if (id === undefined) return;
     let stale = false;
     groupParts(id)
@@ -62,8 +71,14 @@
     return () => (stale = true);
   });
 
+  /** Changes only when the set of parts does, not when they are reloaded. */
+  const partIds = $derived(parts.map((p) => p.id).join());
+
   $effect(() => {
-    const list = together && parts.length > 1 ? parts : [current];
+    // Reloading the parts (e.g. after an image change) must not refetch the meshes.
+    const showAll = together && partIds.includes(',');
+    current;
+    const list = untrack(() => (showAll ? parts : [current]));
     const colored = list.length > 1;
     const abort = new AbortController();
     loading = true;
@@ -114,9 +129,23 @@
     current = part;
   }
 
+  async function changeImage(remove: boolean) {
+    if (!group) return;
+    if (remove) await onremoveimage(group);
+    else await onsetimage(group, current);
+    reload++;
+  }
+
   function onkeydown(e: KeyboardEvent) {
     // The grid already handled the key that opened the viewer.
     if (e.defaultPrevented) return;
+    if (zoomed) {
+      if (e.key === 'Escape' || e.key === ' ') {
+        e.preventDefault();
+        zoomed = false;
+      }
+      return;
+    }
     if (e.key === 'Escape' || e.key === ' ') {
       e.preventDefault();
       onclose();
@@ -183,6 +212,19 @@
     {#if group && parts.length > 1}
       <!-- Every part of the group; pick one to show it alone. -->
       <aside class="part-list" style:--group={groupColor(group.id)} aria-label="Parts of {group.name}">
+        {#if image}
+          <button class="guide" onclick={() => (zoomed = true)} title="Guide image: click to enlarge">
+            <img src={imageUrl(image)} alt="Guide for {group.name}" draggable="false" />
+          </button>
+          <div class="guide-actions">
+            <button onclick={() => changeImage(false)}>Change…</button>
+            <button onclick={() => changeImage(true)}>Remove</button>
+          </div>
+        {:else}
+          <button class="add-guide" onclick={() => changeImage(false)} title="Pick a picture to guide assembly">
+            + Guide image
+          </button>
+        {/if}
         <button class="all" class:active={together} onclick={() => (together = true)} title="Show all parts (A)">
           All {parts.length} parts
         </button>
@@ -207,6 +249,12 @@
       </aside>
     {/if}
   </div>
+
+  {#if zoomed && image}
+    <div class="zoom" role="presentation" onclick={() => (zoomed = false)}>
+      <img src={imageUrl(image)} alt="Guide for {group?.name}" />
+    </div>
+  {/if}
 
   <footer>
     {#if size}
@@ -386,9 +434,59 @@
     box-shadow: 0 0 0 1px var(--group);
   }
 
-  .all {
+  .all,
+  .add-guide,
+  .guide-actions button {
     padding: 4px 6px;
     font-size: 12px;
+  }
+
+  .add-guide {
+    border-style: dashed;
+    color: var(--muted);
+  }
+
+  .guide {
+    padding: 0;
+    overflow: hidden;
+    background: var(--card);
+    cursor: zoom-in;
+  }
+
+  .guide img {
+    display: block;
+    width: 100%;
+    max-height: 160px;
+    object-fit: contain;
+  }
+
+  .guide-actions {
+    display: flex;
+    gap: 4px;
+  }
+
+  .guide-actions button {
+    flex: 1;
+    padding: 2px 4px;
+    font-size: 11px;
+  }
+
+  .zoom {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: #000c;
+    cursor: zoom-out;
+  }
+
+  .zoom img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
   }
 
   .part {

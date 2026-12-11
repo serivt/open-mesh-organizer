@@ -46,12 +46,24 @@ export const groupSuggestions = (rootId: number, dir: string) =>
   invoke<GroupSuggestion[]>('group_suggestions', { rootId, dir });
 /** Every part of these groups with its tags. */
 export const groupTagTargets = (groupIds: number[]) => invoke<TagTarget[]>('group_tag_targets', { groupIds });
+/** Copies the picture into the app's data as the group's guide image. */
+export const setGroupImage = (groupId: number, path: string) => invoke<string>('set_group_image', { groupId, path });
+export const removeGroupImage = (groupId: number) => invoke<void>('remove_group_image', { groupId });
 /** All parts of a group on disk, by name. */
 export const groupParts = async (groupId: number) =>
   (await queryModels({ groupId, offset: 0, limit: 1000 })).items;
 
 export async function pickFolder(): Promise<string | null> {
   const picked = await open({ directory: true, multiple: false });
+  return typeof picked === 'string' ? picked : null;
+}
+
+export async function pickImage(defaultPath?: string): Promise<string | null> {
+  const picked = await open({
+    multiple: false,
+    defaultPath,
+    filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+  });
   return typeof picked === 'string' ? picked : null;
 }
 
@@ -70,6 +82,7 @@ const PROTOCOL_BASE = isWindows ? 'http://omo.localhost/' : 'omo://localhost/';
 
 export const thumbUrl = (hash: string) => `${PROTOCOL_BASE}thumb/${hash}`;
 export const meshUrl = (id: number) => `${PROTOCOL_BASE}mesh/${id}`;
+export const imageUrl = (name: string) => `${PROTOCOL_BASE}image/${name}`;
 
 /** Copies text; falls back to the legacy API where the async one is unavailable. */
 export async function copyText(text: string): Promise<void> {
