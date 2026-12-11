@@ -3,7 +3,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ask, open } from '@tauri-apps/plugin-dialog';
-import type { FolderNode, ModelPage, ModelQuery, Progress, Root } from './types';
+import type { FolderNode, ModelPage, ModelQuery, Progress, Root, Tag } from './types';
 
 export const listRoots = () => invoke<Root[]>('list_roots');
 export const addRoot = (path: string) => invoke<Root>('add_root', { path });
@@ -12,14 +12,21 @@ export const folderTree = (rootId: number) => invoke<FolderNode>('folder_tree', 
 export const queryModels = (query: ModelQuery) => invoke<ModelPage>('query_models', { query });
 export const rescan = () => invoke<void>('rescan');
 
+export const listTags = () => invoke<Tag[]>('list_tags');
+export const createTag = (name: string) => invoke<Tag>('create_tag', { name });
+export const renameTag = (id: number, name: string) => invoke<void>('rename_tag', { id, name });
+export const deleteTag = (id: number) => invoke<void>('delete_tag', { id });
+export const setTags = (fileIds: number[], add: number[], remove: number[]) =>
+  invoke<void>('set_tags', { fileIds, add, remove });
+
 export async function pickFolder(): Promise<string | null> {
   const picked = await open({ directory: true, multiple: false });
   return typeof picked === 'string' ? picked : null;
 }
 
 /** Native yes/no dialog; `window.confirm` is not available in the webview. */
-export const confirmAction = (message: string, title: string) =>
-  ask(message, { title, kind: 'warning', okLabel: 'Remove', cancelLabel: 'Cancel' });
+export const confirmAction = (message: string, title: string, okLabel = 'Remove') =>
+  ask(message, { title, kind: 'warning', okLabel, cancelLabel: 'Cancel' });
 
 export const onProgress = (cb: (p: Progress) => void): Promise<UnlistenFn> =>
   listen<Progress>('scan:progress', (e) => cb(e.payload));

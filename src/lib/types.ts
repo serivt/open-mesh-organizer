@@ -14,9 +14,7 @@ export interface FolderNode {
   children: FolderNode[];
 }
 
-export interface ModelQuery {
-  rootId?: number | null;
-  dir?: string | null;
+export interface ModelQuery extends Filter {
   offset: number;
   limit: number;
 }
@@ -35,6 +33,14 @@ export interface ModelSummary {
   /** Bounding box size in millimetres. */
   dims: [number, number, number] | null;
   hasThumb: boolean;
+  tagIds: number[];
+}
+
+export interface Tag {
+  id: number;
+  name: string;
+  /** Models currently on disk that carry the tag. */
+  count: number;
 }
 
 export interface ModelPage {
@@ -47,8 +53,16 @@ export interface Progress {
   total: number;
 }
 
-/** What the grid shows: everything, a root, or a folder inside a root. */
+/** Which folder the grid shows: everything, a root, or a folder inside a root. */
 export interface Selection {
   rootId: number | null;
   dir: string | null;
+}
+
+/** Everything that narrows the grid. */
+export interface Filter extends Selection {
+  /** Words matched against name, folder and tags; all must match. */
+  text: string;
+  /** Models must carry every one of these tags. */
+  tagIds: number[];
 }

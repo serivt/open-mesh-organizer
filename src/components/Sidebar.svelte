@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import type { FolderNode, Root, Selection } from '../lib/types';
   import FolderTree from './FolderTree.svelte';
 
@@ -9,9 +10,11 @@
     onselect: (s: Selection) => void;
     onadd: () => void;
     onremove: (root: Root) => void;
+    /** Rendered below the folders (the tag list). */
+    children?: Snippet;
   }
 
-  let { roots, trees, selection, onselect, onadd, onremove }: Props = $props();
+  let { roots, trees, selection, onselect, onadd, onremove, children }: Props = $props();
 
   const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
   const total = $derived(Object.values(trees).reduce((n, t) => n + t.count, 0));
@@ -49,6 +52,8 @@
       <FolderTree nodes={trees[root.id].children} rootId={root.id} depth={1} {selection} {onselect} />
     {/if}
   {/each}
+
+  {@render children?.()}
 </aside>
 
 <style>

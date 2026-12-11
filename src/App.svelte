@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import * as api from './lib/api';
-  import type { FolderNode, ModelSummary, Progress, Root, Selection } from './lib/types';
+  import type { Filter, FolderNode, ModelSummary, Progress, Root, Selection, Tag } from './lib/types';
   import Sidebar from './components/Sidebar.svelte';
   import Grid from './components/Grid.svelte';
+  import TagList from './components/TagList.svelte';
+  import TagPicker from './components/TagPicker.svelte';
 
   let roots = $state.raw<Root[]>([]);
   let trees = $state.raw<Record<number, FolderNode>>({});
@@ -11,10 +13,31 @@
   let progress = $state.raw<Progress | null>(null);
   let error = $state<string | null>(null);
   let viewing = $state.raw<ModelSummary | null>(null);
+  let tagging = $state.raw<ModelSummary[] | null>(null);
+  let tags = $state.raw<Tag[]>([]);
+  let tagFilter = $state.raw<number[]>([]);
+  /** What the search box shows; `searchText` follows it after a short pause. */
+  let searchInput = $state('');
+  let searchText = $state('');
+  let searchBox: HTMLInputElement;
+
+  const filter: Filter = $derived({ ...selection, text: searchText, tagIds: tagFilter });
+
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    const text = searchInput;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => (searchText = text), 150);
+  });
   /** Bumped whenever the index changes, so the grid refetches. */
   let version = $state(0);
 
-  async function loadRoots() {
+  async function loadSidebar() {
+    tags = await api.listTags();
+    // A deleted tag can no longer filter.
+    if (tagFilter.some((id) => !tags.some((t) => t.id === id))) {
+      tagFilter = tagFilter.filter((id) => tags.some((t) => t.id === id));
+    }
     roots = await api.listRoots();
     const entries = await Promise.all(roots.map(async (r) => [r.id, await api.folderTree(r.id)] as const));
     trees = Object.fromEntries(entries);
@@ -34,7 +57,7 @@
       const path = await api.pickFolder();
       if (!path) return;
       const root = await api.addRoot(path);
-      await loadRoots();
+      await loadSidebar();
       selection = { rootId: root.id, dir: null };
     });
   }
@@ -48,13 +71,57 @@
       if (!ok) return;
       await api.removeRoot(root.id);
       if (selection.rootId === root.id) selection = { rootId: null, dir: null };
-      await loadRoots();
+      await loadSidebar();
       version++;
     });
   }
 
+  /** Runs a tag change, then refreshes counts and the grid. */
+  async function tagAction<T>(action: () => Promise<T>): Promise<T> {
+    try {
+      error = null;
+      return await action();
+    } catch (e) {
+      error = String(e);
+      throw e;
+    } finally {
+      version++;
+      loadSidebar().catch((e) => (error = String(e)));
+    }
+  }
+
+  async function deleteTag(tag: Tag) {
+    const ok = await api.confirmAction(
+      `Delete the tag "${tag.name}"?\n\nIt is removed from ${tag.count} model${tag.count === 1 ? '' : 's'}.`,
+      'Delete tag',
+      'Delete',
+    );
+    if (ok) await tagAction(() => api.deleteTag(tag.id)).catch(() => {});
+  }
+
+  function toggleTagFilter(id: number) {
+    tagFilter = tagFilter.includes(id) ? tagFilter.filter((t) => t !== id) : [...tagFilter, id];
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    if (viewing || tagging) return;
+    const inSearch = e.target === searchBox;
+    if ((e.key === 'f' && (e.metaKey || e.ctrlKey)) || (e.key === '/' && !inSearch)) {
+      e.preventDefault();
+      searchBox.focus();
+      searchBox.select();
+    } else if (e.key === 'Escape' && inSearch) {
+      searchInput = '';
+      searchText = '';
+      searchBox.blur();
+    } else if (e.key === 'Enter' && inSearch) {
+      // Leave the box so the arrow keys move through the results.
+      searchBox.blur();
+    }
+  }
+
   onMount(() => {
-    run(loadRoots);
+    run(loadSidebar);
     let refresh: ReturnType<typeof setTimeout> | undefined;
     const unlisten = [
       api.onProgress((p) => (progress = p.done < p.total ? p : null)),
@@ -62,7 +129,7 @@
         version++;
         // Folder counts change far less often than thumbnails arrive.
         clearTimeout(refresh);
-        refresh = setTimeout(() => run(loadRoots), 500);
+        refresh = setTimeout(() => run(loadSidebar), 500);
       }),
     ];
     return () => {
@@ -72,9 +139,19 @@
   });
 </script>
 
+<svelte:window {onkeydown} />
+
 <div class="app">
   <header>
     <strong>Open Mesh Organizer</strong>
+    <input
+      class="search"
+      type="search"
+      placeholder="Search names, folders and tags  ( / )"
+      bind:this={searchBox}
+      bind:value={searchInput}
+      disabled={roots.length === 0}
+    />
     <div class="status">
       {#if error}
         <span class="error" title={error}>{error}</span>
@@ -86,7 +163,16 @@
     <button onclick={() => run(api.rescan)} disabled={roots.length === 0}>Rescan</button>
   </header>
 
-  <Sidebar {roots} {trees} {selection} onselect={(s) => (selection = s)} onadd={addFolder} onremove={removeFolder} />
+  <Sidebar {roots} {trees} {selection} onselect={(s) => (selection = s)} onadd={addFolder} onremove={removeFolder}>
+    <TagList
+      {tags}
+      active={tagFilter}
+      ontoggle={toggleTagFilter}
+      oncreate={(name) => tagAction(() => api.createTag(name)).catch(() => {})}
+      onrename={(id, name) => tagAction(() => api.renameTag(id, name)).catch(() => {})}
+      ondelete={deleteTag}
+    />
+  </Sidebar>
 
   <main>
     {#if roots.length === 0}
@@ -95,10 +181,27 @@
         <button onclick={addFolder}>Add folder…</button>
       </div>
     {:else}
-      <Grid {selection} {version} active={viewing === null} onopen={(m) => (viewing = m)} />
+      <Grid
+        {filter}
+        {tags}
+        {version}
+        active={viewing === null && tagging === null}
+        onopen={(m) => (viewing = m)}
+        ontag={(models) => (tagging = models)}
+      />
     {/if}
   </main>
 </div>
+
+{#if tagging}
+  <TagPicker
+    models={tagging}
+    {tags}
+    onchange={(fileIds, add, remove) => tagAction(() => api.setTags(fileIds, add, remove))}
+    oncreate={(name) => tagAction(() => api.createTag(name))}
+    onclose={() => (tagging = null)}
+  />
+{/if}
 
 {#if viewing}
   <!-- Loaded on first use: three.js is most of the bundle and startup should be instant. -->
@@ -123,6 +226,21 @@
     padding: 0 14px;
     border-bottom: 1px solid var(--border);
     background: var(--panel);
+  }
+
+  .search {
+    width: min(420px, 40%);
+    padding: 5px 10px;
+    font: inherit;
+    color: var(--text);
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    outline: none;
+  }
+
+  .search:focus {
+    border-color: var(--accent);
   }
 
   .status {
