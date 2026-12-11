@@ -14,7 +14,7 @@ export class ModelScene {
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 1000);
   private controls: OrbitControls;
-  private model: THREE.Mesh | null = null;
+  private model: THREE.Group | null = null;
   private bed: THREE.GridHelper | null = null;
   private resize: ResizeObserver;
   private frameRequest = 0;
@@ -46,37 +46,48 @@ export class ModelScene {
   }
 
   setMesh(data: MeshData) {
+    this.setParts([{ data }]);
+  }
+
+  /**
+   * Shows several meshes in their own coordinates, e.g. the parts of a group, each
+   * in its color. They rest on the bed together, centred as a whole.
+   */
+  setParts(parts: { data: MeshData; color?: string }[]) {
     this.clearModel();
-    const [sx, sy, sz] = [0, 1, 2].map((i) => data.max[i] - data.min[i]);
-    const center = new THREE.Vector3(
-      (data.min[0] + data.max[0]) / 2,
-      (data.min[1] + data.max[1]) / 2,
-      data.min[2],
-    );
-
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+    if (parts.length === 0) return;
     // Bounds come from Rust; scanning millions of vertices again here is wasted time.
-    const box = new THREE.Box3(new THREE.Vector3(...data.min), new THREE.Vector3(...data.max));
-    geometry.boundingBox = box;
-    geometry.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+    const box = new THREE.Box3();
+    for (const { data } of parts) {
+      box.union(new THREE.Box3(new THREE.Vector3(...data.min), new THREE.Vector3(...data.max)));
+    }
+    const size = box.getSize(new THREE.Vector3());
+    const center = new THREE.Vector3((box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, box.min.z);
 
-    const material = new THREE.MeshStandardMaterial({
-      color: 0x8fa1bd,
-      roughness: 0.7,
-      metalness: 0.05,
-      // Normals are not sent: shade from screen-space derivatives.
-      flatShading: true,
-      // STL winding is often inconsistent.
-      side: THREE.DoubleSide,
-    });
-    this.model = new THREE.Mesh(geometry, material);
+    this.model = new THREE.Group();
+    for (const { data, color } of parts) {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+      const own = new THREE.Box3(new THREE.Vector3(...data.min), new THREE.Vector3(...data.max));
+      geometry.boundingBox = own;
+      geometry.boundingSphere = own.getBoundingSphere(new THREE.Sphere());
+      const material = new THREE.MeshStandardMaterial({
+        color: color ?? 0x8fa1bd,
+        roughness: 0.7,
+        metalness: 0.05,
+        // Normals are not sent: shade from screen-space derivatives.
+        flatShading: true,
+        // STL winding is often inconsistent.
+        side: THREE.DoubleSide,
+      });
+      this.model.add(new THREE.Mesh(geometry, material));
+    }
     // Rest the model on the bed, centred.
     this.model.position.set(-center.x, -center.y, -center.z);
     this.scene.add(this.model);
 
     // 10 mm grid squares, comfortably larger than the footprint.
-    const span = Math.max(20, Math.ceil((Math.max(sx, sy) * 1.6) / 10) * 10);
+    const span = Math.max(20, Math.ceil((Math.max(size.x, size.y) * 1.6) / 10) * 10);
     this.bed = new THREE.GridHelper(span, span / 10, 0x7a8599, 0x4a5262);
     this.bed.rotateX(Math.PI / 2);
     const bedMaterial = this.bed.material as THREE.Material;
@@ -84,7 +95,7 @@ export class ModelScene {
     bedMaterial.opacity = 0.45;
     this.scene.add(this.bed);
 
-    this.height = sz;
+    this.height = size.z;
     this.radius = Math.max(box.getBoundingSphere(new THREE.Sphere()).radius, 1);
     this.frame();
   }
@@ -115,8 +126,10 @@ export class ModelScene {
   private clearModel() {
     if (this.model) {
       this.scene.remove(this.model);
-      this.model.geometry.dispose();
-      (this.model.material as THREE.Material).dispose();
+      for (const child of this.model.children as THREE.Mesh[]) {
+        child.geometry.dispose();
+        (child.material as THREE.Material).dispose();
+      }
       this.model = null;
     }
     if (this.bed) {
