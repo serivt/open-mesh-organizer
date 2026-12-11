@@ -84,8 +84,21 @@ pub struct ModelQuery {
     pub tag_ids: Vec<i64>,
     /// Format names ("stl", "3mf"); models may have any of them. Empty means all.
     pub formats: Vec<String>,
+    pub sort: Sort,
+    pub descending: bool,
     pub offset: i64,
     pub limit: i64,
+}
+
+/// Order of the model grid. Ties fall back to the name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Sort {
+    #[default]
+    Name,
+    Size,
+    /// Modification time on disk.
+    Modified,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -443,8 +456,9 @@ impl Db {
                     (SELECT group_concat(tag_id) FROM file_tags WHERE file_id = f.id)
              FROM files f LEFT JOIN meshes m ON m.hash = f.hash
              WHERE {filter}
-             ORDER BY f.name COLLATE NOCASE, f.id
+             ORDER BY {}
              LIMIT {} OFFSET {}",
+            order_by(q),
             q.limit.clamp(0, 1000),
             q.offset.max(0)
         ))?;
@@ -711,6 +725,16 @@ fn merge_into(tx: &Transaction, keep: i64, from: i64) -> Result<()> {
         ],
     )?;
     index_search(tx, keep)
+}
+
+/// ORDER BY clause for a model query; the id makes paging stable.
+fn order_by(q: &ModelQuery) -> String {
+    let dir = if q.descending { "DESC" } else { "ASC" };
+    match q.sort {
+        Sort::Name => format!("f.name COLLATE NOCASE {dir}, f.id {dir}"),
+        Sort::Size => format!("f.size {dir}, f.name COLLATE NOCASE, f.id"),
+        Sort::Modified => format!("f.mtime_ns {dir}, f.name COLLATE NOCASE, f.id"),
+    }
 }
 
 /// WHERE clause and its arguments for a model query.
@@ -1332,6 +1356,44 @@ mod tests {
         assert_eq!(toys, expected);
         // Paging does not apply: a folder is tagged as a whole.
         assert_eq!(db.tag_targets(&q("")).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn sorts_by_name_size_or_modification_time() {
+        let mut db = Db::open_in_memory().unwrap();
+        let root = db.add_root("/r").unwrap();
+        let file = |path: &str, size: i64, mtime_ns: i64| FoundFile {
+            mtime_ns,
+            ..found(path, size)
+        };
+        scan(
+            &mut db,
+            &root,
+            vec![file("b.stl", 30, 1), file("A.stl", 10, 3), file("c.stl", 20, 2)],
+        );
+        let names = |sort: Sort, descending: bool| -> Vec<String> {
+            let q = ModelQuery {
+                sort,
+                descending,
+                limit: 10,
+                ..Default::default()
+            };
+            db.query_models(&q)
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|m| m.name)
+                .collect()
+        };
+        assert_eq!(
+            names(Sort::Name, false),
+            ["A.stl", "b.stl", "c.stl"],
+            "case-insensitive"
+        );
+        assert_eq!(names(Sort::Name, true), ["c.stl", "b.stl", "A.stl"]);
+        assert_eq!(names(Sort::Size, true), ["b.stl", "c.stl", "A.stl"]);
+        assert_eq!(names(Sort::Modified, true), ["A.stl", "c.stl", "b.stl"]);
+        assert_eq!(names(Sort::Modified, false), ["b.stl", "c.stl", "A.stl"]);
     }
 
     #[test]
