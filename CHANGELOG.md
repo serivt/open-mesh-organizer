@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Gallery of STL and 3MF files from the folders you choose, kept up to date as files change.
+- Thumbnails rendered locally, or taken from the 3MF when it has one.
+- 3D viewer with size in millimetres; opens with Space or double-click.
+- Tags: create, rename, delete, and tag several models at once.
+- Tag every model in a folder from the sidebar.
+- Search by name, folder and tag.
+- Tags follow files moved or renamed outside the app.
+- Windows installer and portable `.exe` attached to each GitHub release.
+
+[unreleased]: https://github.com/serivt/open-mesh-organizer/commits/main
