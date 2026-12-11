@@ -11,8 +11,9 @@ It should open instantly and do a few things well.
   confirmation, never a permanent delete). Both live in `crates/core/src/files.rs` and
   `trash_models`; nothing else may change user files.
 - No accounts, no cloud, no telemetry. Everything is local.
-- Apart from those actions, the app writes only its own SQLite index (`index.sqlite`)
-  and the thumbnail cache (`thumbs/`), both in the app data directory
+- Apart from those actions, the app writes only its own SQLite index (`index.sqlite`),
+  the thumbnail cache (`thumbs/`) and copies of the guide images the user picks for
+  groups (`images/`, named by content hash), all in the app data directory
   (macOS: `~/Library/Application Support/io.github.serivt.open-mesh-organizer`).
 - One screen: folders and tags on the left, grid in the center, search on top.
   The viewer opens with Space or double-click.
@@ -37,6 +38,7 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
   - `mesh/wire.rs` binary format the viewer receives (32-byte header + f32 positions).
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
+  - `images.rs` group guide images: imported (copied) by content hash, swept when unused.
   - `db/` SQLite schema (`schema.sql`), migrations via `user_version`, queries.
   - `scan/` walk + diff (path, size, mtime), per-file processing, `indexer.rs`
     (coordinator thread, rayon pool with a memory budget, file watcher).
@@ -54,9 +56,9 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
   because the path stays the same.
 - Only the indexer thread writes during indexing; commands use a separate connection
   (WAL mode).
-- Binary data never goes through JSON: thumbnails (`thumb/{hash}`) and meshes
-  (`mesh/{file id}`) are served by the `omo://localhost/...` protocol
-  (`http://omo.localhost/...` on Windows).
+- Binary data never goes through JSON: thumbnails (`thumb/{hash}`), meshes
+  (`mesh/{file id}`) and group guide images (`image/{name}`) are served by the
+  `omo://localhost/...` protocol (`http://omo.localhost/...` on Windows).
 - Files are read with `fs::read`, not mmap: a file truncated while mapped would crash
   the app with SIGBUS. Binary STL is rendered straight from the read buffer.
 - A root that cannot be read (unplugged drive) is skipped, never treated as empty.

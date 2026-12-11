@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Group suggestions from shared name stems, and grouping a whole folder.
 - Stack groups into one card; step through parts or show them all in the viewer.
 - Parts panel in the viewer with a thumbnail of each part.
+- Guide image per group, picked by the user and shown in the viewer.
 - Tag all parts of a group at once.
 
 ### Changed
