@@ -414,7 +414,7 @@
   <main>
     {#if roots.length === 0}
       <div class="empty">
-        <p>Pick a folder with STL, 3MF or OBJ files. Nothing is copied or moved.</p>
+        <p>Pick a folder with STL, 3MF, OBJ or ChiTuBox (.ctp) files. Nothing is copied or moved.</p>
         <button onclick={addFolder}>Add folder…</button>
       </div>
     {:else}

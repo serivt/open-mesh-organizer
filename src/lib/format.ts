@@ -18,4 +18,4 @@ export function formatBytes(bytes: number): string {
 }
 
 /** A model's file name without its extension; the format is shown apart. */
-export const displayName = (fileName: string) => fileName.replace(/\.(stl|3mf|obj)$/i, '');
+export const displayName = (fileName: string) => fileName.replace(/\.(stl|3mf|obj|ctp)$/i, '');

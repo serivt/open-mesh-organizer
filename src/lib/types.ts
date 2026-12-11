@@ -25,7 +25,7 @@ export interface ModelQuery extends Partial<Filter> {
   limit: number;
 }
 
-export type ModelFormat = 'stl' | '3mf' | 'obj';
+export type ModelFormat = 'stl' | '3mf' | 'obj' | 'ctp';
 
 export interface FormatCount {
   format: ModelFormat;
