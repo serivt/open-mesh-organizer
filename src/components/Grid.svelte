@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import * as api from '../lib/api';
-  import { tagColor } from '../lib/tags';
+  import TagChips from './TagChips.svelte';
   import type { Filter, ModelSummary, Tag } from '../lib/types';
 
   interface Props {
@@ -20,7 +20,7 @@
 
   // Fixed-size cells keep virtualization to simple arithmetic.
   const CELL_W = 168;
-  const CELL_H = 212;
+  const CELL_H = 232;
   const GAP = 12;
   const PAD = 16;
   const ROW_H = CELL_H + GAP;
@@ -244,22 +244,11 @@
                 ondblclick={(e) => e.stopPropagation()}
                 onkeydown={() => {}}>#</span
               >
-              {#if m.tagIds.length > 0}
-                <span class="chips">
-                  {#each m.tagIds.slice(0, 3) as id (id)}
-                    {@const tag = tagsById.get(id)}
-                    {#if tag}
-                      <span class="chip" style:--color={tagColor(id)}>{tag.name}</span>
-                    {/if}
-                  {/each}
-                  {#if m.tagIds.length > 3}
-                    <span class="chip more">+{m.tagIds.length - 3}</span>
-                  {/if}
-                </span>
-              {/if}
             </div>
             <div class="name">{m.name}</div>
             <div class="meta">{m.dims ? formatDims(m.dims) : formatBytes(m.size)}</div>
+            <!-- Always present so every cell has the same height. -->
+            <div class="tags"><TagChips tagIds={m.tagIds} {tagsById} max={3} /></div>
           </button>
         {:else}
           <div class="card placeholder"></div>
@@ -292,7 +281,7 @@
     top: 0;
     left: 0;
     width: 168px;
-    height: 212px;
+    height: 232px;
   }
 
   .card {
@@ -353,30 +342,9 @@
     color: var(--accent);
   }
 
-  .chips {
-    position: absolute;
-    left: 4px;
-    right: 4px;
-    bottom: 4px;
-    display: flex;
-    gap: 3px;
-    overflow: hidden;
-  }
-
-  .chip {
-    max-width: 70px;
-    padding: 1px 5px;
-    border-radius: 8px;
-    font-size: 10px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    color: #fff;
-    background: var(--color);
-  }
-
-  .chip.more {
-    background: var(--muted);
+  .tags {
+    height: 16px;
+    margin-top: 2px;
   }
 
   .placeholder {
