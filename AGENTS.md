@@ -1,6 +1,6 @@
 # Open Mesh Organizer
 
-Lightweight, local, open-source organizer and viewer for STL, 3MF and OBJ files.
+Lightweight, local, open-source organizer and viewer for STL, 3MF, OBJ and ChiTuBox project (`.ctp`) files.
 It should open instantly and do a few things well.
 
 ## Principles (non-negotiable)
@@ -24,7 +24,7 @@ It should open instantly and do a few things well.
 
 v1: thumbnail gallery of chosen folders, fast 3D viewer (rotate, zoom, size in mm),
 tags and search. Out of scope: slicing, mesh editing, print data, other formats
-(STEP, .lys, .chitubox).
+(STEP, .lys, .chitubox zip projects, sliced files such as .ctb).
 
 Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
 3) tags and search. All three are done; v1 polish and packaging come next.
@@ -33,7 +33,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
 
 - `crates/core` (`omo-core`): all logic, no Tauri dependency, so tests build fast.
   - `mesh/` STL (binary + ASCII, own parser) and 3MF (zip + streaming XML, Production
-    extension components, units) and OBJ (positions and faces only, Y-up turned Z-up).
+    extension components, units), OBJ (positions and faces only, Y-up turned Z-up) and
+    ChiTuBox `.ctp` projects (undocumented binary; layout notes in `mesh/ctp.rs`).
     Everything is reduced to triangles in millimetres.
   - `mesh/wire.rs` binary format the viewer receives (32-byte header + f32 positions).
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).

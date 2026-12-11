@@ -1,6 +1,6 @@
 # Open Mesh Organizer
 
-A lightweight, local organizer and viewer for STL, 3MF and OBJ files for 3D printing.
+A lightweight, local organizer and viewer for STL, 3MF, OBJ and ChiTuBox project (`.ctp`) files for 3D printing.
 
 - **Your files stay where they are.** Point it at folders; nothing is imported, copied or moved.
   Files only change when you rename one or move it to the trash from the app.
@@ -17,7 +17,9 @@ A lightweight, local organizer and viewer for STL, 3MF and OBJ files for 3D prin
 - Recursive scanning of chosen folders, kept up to date by a file watcher. Only changed
   files are reprocessed.
 - STL (binary and ASCII) and 3MF, including multi-part 3MF from Bambu Studio and
-  OrcaSlicer and their embedded thumbnails, and OBJ (Y-up, turned Z-up like slicers do).
+  OrcaSlicer and their embedded thumbnails, OBJ (Y-up, turned Z-up like slicers do),
+  and ChiTuBox projects (`.ctp`: the models as oriented on the plate, with ChiTuBox's
+  own preview, supports included, as the thumbnail).
 - 3D viewer (Space or double-click): rotate, zoom, pan, size in millimetres.
   Large models load with a progress bar.
 - Search by name, folder or tag (`/` or Cmd/Ctrl+F); typing part of a word is enough.
@@ -28,7 +30,7 @@ A lightweight, local organizer and viewer for STL, 3MF and OBJ files for 3D prin
   in Finder/Explorer, copy its path, edit tags, rename it (`F2`) or move it to the trash
   (`Delete`, or Cmd+Backspace on macOS). Right-click a folder to tag everything in it,
   show it, rescan it or remove it from the library.
-- Filter by format (STL, 3MF or OBJ) from the sidebar; it combines with folders, tags and
+- Filter by format (STL, 3MF, OBJ or CTP) from the sidebar; it combines with folders, tags and
   search.
 - File size on every model and the total size of each folder in the sidebar.
 - Sort by name, size or date modified (above the grid); the choice is remembered.
