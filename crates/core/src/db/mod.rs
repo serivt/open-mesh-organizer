@@ -537,7 +537,7 @@ impl Db {
         let counts: HashMap<i64, i64> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_>>()?;
-        Ok([Format::Stl, Format::ThreeMf]
+        Ok(Format::ALL
             .into_iter()
             .map(|f| FormatCount {
                 format: f.name(),
@@ -1419,12 +1419,12 @@ mod tests {
         assert_eq!(names(&["stl"]).len(), 2);
         assert_eq!(names(&["stl", "3mf"]).len(), 3);
         // Unknown names are ignored rather than matching nothing.
-        assert_eq!(names(&["obj"]).len(), 3);
+        assert_eq!(names(&["step"]).len(), 3);
 
         let counts = db.format_counts().unwrap();
         assert_eq!(
             counts.iter().map(|c| (c.format, c.count)).collect::<Vec<_>>(),
-            [("stl", 2), ("3mf", 1)]
+            [("stl", 2), ("3mf", 1), ("obj", 0)]
         );
     }
 

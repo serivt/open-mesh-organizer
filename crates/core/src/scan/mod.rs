@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::db::{MeshMeta, ThumbKind};
-use crate::mesh::{Bounds, Format, MeshError, TriangleSource, stl, threemf};
+use crate::mesh::{Bounds, Format, MeshError, TriangleSource, obj, stl, threemf};
 use crate::render::render;
 use crate::thumbs::{SUPERSAMPLE, THUMB_SIZE, ThumbCache, encode_png};
 
@@ -76,6 +76,7 @@ pub fn analyze(format: Format, data: &[u8], hash: &str, thumbs: &ThumbCache) -> 
             let parsed = threemf::parse(data)?;
             Ok(describe(&parsed.mesh, parsed.thumbnail.as_deref(), hash, thumbs))
         }
+        Format::Obj => Ok(describe(&obj::parse(data)?, None, hash, thumbs)),
     }
 }
 

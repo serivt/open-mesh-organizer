@@ -315,6 +315,8 @@ fn memory_cost(job: &Job) -> u64 {
         Format::Stl => size,
         // Compressed XML expands into vertex arrays and a triangle soup.
         Format::ThreeMf => size * 6,
+        // Text becomes a vertex array plus a triangle soup a bit larger than the file.
+        Format::Obj => size * 3,
     }
 }
 

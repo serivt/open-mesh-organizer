@@ -15,13 +15,9 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("the current file name is not valid UTF-8")?;
-    let format = Format::from_path(path).ok_or("not an STL or 3MF file")?;
+    let format = Format::from_path(path).ok_or("not a supported model file")?;
     if Format::from_path(Path::new(new_name)) != Some(format) {
-        let ext = match format {
-            Format::Stl => "stl",
-            Format::ThreeMf => "3mf",
-        };
-        return Err(format!("the name must end in .{ext}"));
+        return Err(format!("the name must end in .{}", format.name()));
     }
     if new_name == old_name {
         return Ok(path.to_path_buf());
