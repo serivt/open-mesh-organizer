@@ -3,6 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::render::{Image, RENDERER_VERSION};
 
@@ -44,7 +45,11 @@ impl ThumbCache {
             .path(hash)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid hash"))?;
         fs::create_dir_all(path.parent().expect("sharded path has a parent"))?;
-        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        // Identical files are processed in parallel and write the same thumbnail: each
+        // write needs its own temporary file, or one rename finds the other's gone.
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let n = WRITES.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("tmp{}-{n}", std::process::id()));
         fs::write(&tmp, data)?;
         fs::rename(&tmp, &path)
     }
