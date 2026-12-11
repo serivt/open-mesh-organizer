@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-11
+
 ### Added
 
 - Gallery of STL and 3MF files from the folders you choose, kept up to date as files change.
@@ -22,4 +24,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tags follow files moved or renamed outside the app.
 - Windows installer and portable `.exe` attached to each GitHub release.
 
-[unreleased]: https://github.com/serivt/open-mesh-organizer/commits/main
+[unreleased]: https://github.com/serivt/open-mesh-organizer/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/serivt/open-mesh-organizer/releases/tag/v0.1.0
