@@ -49,6 +49,13 @@ The index (`index.sqlite`) and thumbnails (`thumbs/`) are in the app data direct
 
 Deleting that folder resets the app; your model files are never touched.
 
+## Windows builds
+
+CI builds Windows on every push to `main`. Download `open-mesh-organizer-windows` from
+the run's artifacts: the bare `.exe` runs without installing (it uses the WebView2
+runtime included in Windows 10 and 11), and an NSIS installer is included too. Builds
+are not code-signed yet, so SmartScreen will warn the first time.
+
 ## License
 
 [MIT](LICENSE)

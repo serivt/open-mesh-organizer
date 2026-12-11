@@ -73,6 +73,15 @@ npm run check                        # svelte-check / TypeScript
 cargo run -p omo-core --release --example thumbnail -- model.stl out.png
 ```
 
+## CI
+
+`.github/workflows/ci.yml` runs on Windows and Linux for every push to `main` and every
+pull request: `svelte-check`, frontend build, `cargo fmt --check` (Linux), `clippy -D
+warnings` and all tests. On `main` (or a manual run) it also builds the Windows `.exe`
+and NSIS installer as a downloadable artifact. Keep tests platform-neutral: no
+hard-coded `/` paths in assertions on `Path`s built from strings, and no cleanup that
+fails while a file is still open (Windows cannot delete open files).
+
 ## Conventions
 
 - Talk to the user in Spanish; code, comments, commits and docs in English.
