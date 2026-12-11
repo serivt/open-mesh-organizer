@@ -2,7 +2,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { open } from '@tauri-apps/plugin-dialog';
+import { ask, open } from '@tauri-apps/plugin-dialog';
 import type { FolderNode, ModelPage, ModelQuery, Progress, Root } from './types';
 
 export const listRoots = () => invoke<Root[]>('list_roots');
@@ -16,6 +16,10 @@ export async function pickFolder(): Promise<string | null> {
   const picked = await open({ directory: true, multiple: false });
   return typeof picked === 'string' ? picked : null;
 }
+
+/** Native yes/no dialog; `window.confirm` is not available in the webview. */
+export const confirmAction = (message: string, title: string) =>
+  ask(message, { title, kind: 'warning', okLabel: 'Remove', cancelLabel: 'Cancel' });
 
 export const onProgress = (cb: (p: Progress) => void): Promise<UnlistenFn> =>
   listen<Progress>('scan:progress', (e) => cb(e.payload));

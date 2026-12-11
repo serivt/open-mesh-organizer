@@ -39,8 +39,12 @@
   }
 
   async function removeFolder(root: Root) {
-    if (!confirm(`Stop showing ${root.path}?\n\nFiles on disk are not touched, but tags for these models are forgotten.`)) return;
     await run(async () => {
+      const ok = await api.confirmAction(
+        `Stop showing ${root.path}?\n\nFiles on disk are not touched, but tags for these models are forgotten.`,
+        'Remove folder',
+      );
+      if (!ok) return;
       await api.removeRoot(root.id);
       if (selection.rootId === root.id) selection = { rootId: null, dir: null };
       await loadRoots();
