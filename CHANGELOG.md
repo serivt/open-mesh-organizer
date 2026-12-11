@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Right-click menu on folders: tag all, show in Finder/Explorer, rescan, remove.
 - Search by name, folder and tag.
 - Filter by format (STL, 3MF) from the sidebar.
+- File size on each model and total size per folder.
 - Tags follow files moved or renamed outside the app.
 - Windows installer and portable `.exe` attached to each GitHub release.
 

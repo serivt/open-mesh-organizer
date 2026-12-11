@@ -30,6 +30,7 @@ A lightweight, local organizer and viewer for STL and 3MF files for 3D printing.
   show it, rescan it or remove it from the library.
 - Filter by format (STL or 3MF) from the sidebar; it combines with folders, tags and
   search.
+- File size on every model and the total size of each folder in the sidebar.
 - Keyboard navigation in the grid with the arrow keys.
 - Tags survive files being moved or renamed outside the app (matched by content hash),
   and come back when a file is restored from the trash.
