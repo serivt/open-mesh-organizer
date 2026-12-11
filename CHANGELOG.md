@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 3D viewer with size in millimetres; opens with Space or double-click.
 - Tags: create, rename, delete, and tag several models at once.
 - Tag every model in a folder from the sidebar.
+- Right-click menu on models: open, open in default app, show in Finder/Explorer, copy path, tags, rename, move to trash.
+- Right-click menu on folders: tag all, show in Finder/Explorer, rescan, remove.
 - Search by name, folder and tag.
 - Tags follow files moved or renamed outside the app.
 - Windows installer and portable `.exe` attached to each GitHub release.

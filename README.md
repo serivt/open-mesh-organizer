@@ -3,8 +3,9 @@
 A lightweight, local organizer and viewer for STL and 3MF files for 3D printing.
 
 - **Your files stay where they are.** Point it at folders; nothing is imported, copied or moved.
-- **No account, no cloud, no telemetry.** The only thing it writes is its own index and
-  thumbnail cache.
+  Files only change when you rename one or move it to the trash from the app.
+- **No account, no cloud, no telemetry.** Besides those changes you ask for, the only
+  thing it writes is its own index and thumbnail cache.
 - **Fast.** Thumbnails are rendered on the CPU in parallel, in the background, and
   multi-hundred-megabyte resin models are fine. The grid handles thousands of models.
 
@@ -23,8 +24,13 @@ A lightweight, local organizer and viewer for STL and 3MF files for 3D printing.
 - Tags: select models (Cmd/Ctrl-click for several) and press `T`, or use the `#` button
   next to a folder to tag everything in it, subfolders included. Click tags in the
   sidebar to filter; several tags narrow the results.
+- Right-click a model to open it, open it in its default app (e.g. your slicer), show it
+  in Finder/Explorer, copy its path, edit tags, rename it (`F2`) or move it to the trash
+  (`Delete`, or Cmd+Backspace on macOS). Right-click a folder to tag everything in it,
+  show it, rescan it or remove it from the library.
 - Keyboard navigation in the grid with the arrow keys.
-- Tags survive files being moved or renamed outside the app (matched by content hash).
+- Tags survive files being moved or renamed outside the app (matched by content hash),
+  and come back when a file is restored from the trash.
 
 ## Building
 

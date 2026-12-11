@@ -5,10 +5,14 @@ It should open instantly and do a few things well.
 
 ## Principles (non-negotiable)
 
-- Never import, copy, move or modify user files. Only read the folders the user points at.
+- Never import, copy or move user files into the app. Only read the folders the user
+  points at. The only exceptions, always explicit user actions: renaming a model in
+  place (never replacing another file) and moving models to the system trash (after
+  confirmation, never a permanent delete). Both live in `crates/core/src/files.rs` and
+  `trash_models`; nothing else may change user files.
 - No accounts, no cloud, no telemetry. Everything is local.
-- The app writes only its own SQLite index (`index.sqlite`) and the thumbnail cache
-  (`thumbs/`), both in the app data directory
+- Apart from those actions, the app writes only its own SQLite index (`index.sqlite`)
+  and the thumbnail cache (`thumbs/`), both in the app data directory
   (macOS: `~/Library/Application Support/io.github.serivt.open-mesh-organizer`).
 - One screen: folders and tags on the left, grid in the center, search on top.
   The viewer opens with Space or double-click.
@@ -59,6 +63,12 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
   name, dir, tags). Words of 3+ characters go through FTS, shorter ones fall back to
   `LIKE`. Any change to a file's name, folder or tags must call `index_search`.
 - Tag colors are derived from the tag id in the frontend (`src/lib/tags.ts`), not stored.
+- Renames and trashing update the row right away (`file_renamed`, `file_trashed`) instead
+  of waiting for the watcher. A trashed file stays as a missing row, so restoring it
+  brings its tags back.
+- Opening and revealing files use `tauri-plugin-opener`'s Rust functions only; the
+  plugin is not registered, so the frontend cannot open arbitrary paths. Commands take
+  file ids and resolve paths from the index.
 
 ## Commands
 
