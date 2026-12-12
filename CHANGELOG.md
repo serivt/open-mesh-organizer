@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-11
+
 ### Added
 
 - Models inside `.rar` archives (RAR 5) are indexed and viewed without extracting them.
@@ -67,7 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tags follow files moved or renamed outside the app.
 - Windows installer and portable `.exe` attached to each GitHub release.
 
-[unreleased]: https://github.com/serivt/open-mesh-organizer/compare/v0.4.0...HEAD
+[unreleased]: https://github.com/serivt/open-mesh-organizer/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/serivt/open-mesh-organizer/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/serivt/open-mesh-organizer/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/serivt/open-mesh-organizer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/serivt/open-mesh-organizer/compare/v0.1.0...v0.2.0
