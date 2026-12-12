@@ -1,6 +1,7 @@
 # Open Mesh Organizer
 
-Lightweight, local, open-source organizer and viewer for STL, 3MF, OBJ and ChiTuBox project (`.ctp`) files.
+Lightweight, local, open-source organizer and viewer for STL, 3MF, OBJ, ChiTuBox project (`.ctp`)
+and Blender (`.blend`) files.
 It should open instantly and do a few things well.
 
 ## Principles (non-negotiable)
@@ -13,7 +14,7 @@ It should open instantly and do a few things well.
 - No accounts, no cloud, no telemetry. Everything is local.
 - Apart from those actions, the app writes only its own SQLite index (`index.sqlite`),
   the thumbnail cache (`thumbs/`), copies of the guide images the user picks for
-  groups (`images/`, named by content hash) and copies of models taken out of archives
+  groups and models (`images/`, named by content hash) and copies of models taken out of archives
   to open them in another program (`extracted/`, emptied at startup), all in the app
   data directory
   (macOS: `~/Library/Application Support/io.github.serivt.open-mesh-organizer`).
@@ -38,12 +39,16 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
   - `mesh/` STL (binary + ASCII, own parser) and 3MF (zip + streaming XML, Production
     extension components, units), OBJ (positions and faces only, Y-up turned Z-up) and
     ChiTuBox `.ctp` projects (undocumented binary; layout notes in `mesh/ctp.rs`;
-    supports are built as cylinders and sent as a second block after the model).
+    supports are built as cylinders and sent as a second block after the model) and
+    Blender `.blend` files (read through the file's own struct catalogue, gzip or
+    zstd; mesh objects placed by their transforms, no modifiers; notes on the
+    layouts per version in `mesh/blend.rs`, test files in `tests/data/blend`).
     Everything is reduced to triangles in millimetres.
   - `mesh/wire.rs` binary format the viewer receives (32-byte header + f32 positions).
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
-  - `images.rs` group guide images: imported (copied) by content hash, swept when unused.
+  - `images.rs` guide images of groups (`group_images`) and models (`file_images`):
+    imported (copied) by content hash, swept when unused.
   - `archive.rs` models inside `.zip`, `.7z` and `.rar` archives: listed from the
     archive's directory and read in place, never extracted to disk for indexing or
     viewing. In a solid 7z or RAR, reading an entry decompresses everything before it
@@ -68,7 +73,7 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
 - Only the indexer thread writes during indexing; commands use a separate connection
   (WAL mode).
 - Binary data never goes through JSON: thumbnails (`thumb/{hash}`), meshes
-  (`mesh/{file id}`) and group guide images (`image/{name}`) are served by the
+  (`mesh/{file id}`) and guide images (`image/{name}`) are served by the
   `omo://localhost/...` protocol (`http://omo.localhost/...` on Windows).
 - Files are read with `fs::read`, not mmap: a file truncated while mapped would crash
   the app with SIGBUS. Binary STL is rendered straight from the read buffer.

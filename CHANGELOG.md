@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Guide images for single models, not only groups.
+- Blender files (`.blend`, 2.63 to 5.x): every visible mesh object, without modifiers.
+
 ## [0.5.0] - 2026-12-11
 
 ### Added

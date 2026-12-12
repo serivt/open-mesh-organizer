@@ -1,6 +1,6 @@
 # Open Mesh Organizer
 
-A lightweight, local organizer and viewer for STL, 3MF, OBJ and ChiTuBox project (`.ctp`) files for 3D printing.
+A lightweight, local organizer and viewer for STL, 3MF, OBJ, ChiTuBox project (`.ctp`) and Blender (`.blend`) files for 3D printing.
 
 - **Your files stay where they are.** Point it at folders; nothing is imported, copied or moved.
   Files only change when you rename one or move it to the trash from the app.
@@ -18,8 +18,10 @@ A lightweight, local organizer and viewer for STL, 3MF, OBJ and ChiTuBox project
   files are reprocessed.
 - STL (binary and ASCII) and 3MF, including multi-part 3MF from Bambu Studio and
   OrcaSlicer and their embedded thumbnails, OBJ (Y-up, turned Z-up like slicers do),
-  and ChiTuBox projects (`.ctp`: the models as oriented on the plate, with ChiTuBox's
-  own preview, supports included, as the thumbnail).
+  ChiTuBox projects (`.ctp`: the models as oriented on the plate, with ChiTuBox's
+  own preview, supports included, as the thumbnail) and Blender files (`.blend`, 2.63
+  to 5.x: every visible mesh object in place, without modifiers; one Blender unit is
+  one millimetre, as in Blender's STL export).
 - Models inside `.zip`, `.7z` and `.rar` (RAR 5) archives, read in place without
   extracting: the archive shows up as a folder. They can be tagged, viewed and opened in
   other apps, but not renamed or trashed. Encrypted and multi-volume archives are not
@@ -41,7 +43,7 @@ A lightweight, local organizer and viewer for STL, 3MF, OBJ and ChiTuBox project
   edit tags, rename it (`F2`) or move it to the trash (`Delete`, or Cmd+Backspace on
   macOS). Right-click a folder to tag everything in it, show it, rescan it or remove it
   from the library.
-- Filter by format (STL, 3MF, OBJ or CTP) from the sidebar; it combines with folders, tags and
+- Filter by format (STL, 3MF, OBJ, CTP or BLEND) from the sidebar; it combines with folders, tags and
   search.
 - File size on every model and the total size of each folder in the sidebar.
 - Collapse an added folder (the arrow, or double-click it) to hide its subfolders.
@@ -51,8 +53,9 @@ A lightweight, local organizer and viewer for STL, 3MF, OBJ and ChiTuBox project
   name stems (`dragon_head`, `dragon_wing`). When one part matches a search or a tag,
   the whole group shows up, together. Stack each group into one card, step through
   the parts in the viewer with the arrow keys or the thumbnail panel, or show all parts
-  together (`A`). Give a group guide images (photos or renders to follow when
-  assembling); the app keeps its own copies, so the originals can move or go.
+  together (`A`).
+- Guide images (photos or renders to follow when assembling or painting) for a group or
+  a single model; the app keeps its own copies, so the originals can move or go.
 - Keyboard navigation in the grid with the arrow keys.
 - Tags survive files being moved or renamed outside the app (matched by content hash),
   and come back when a file is restored from the trash.
@@ -71,7 +74,7 @@ cargo test -p omo-core # tests
 
 ## Where data lives
 
-The index (`index.sqlite`), thumbnails (`thumbs/`), group guide images (`images/`) and
+The index (`index.sqlite`), thumbnails (`thumbs/`), guide images (`images/`) and
 copies of models taken out of archives to open them in another app (`extracted/`, emptied
 at startup) are in the app data directory:
 
