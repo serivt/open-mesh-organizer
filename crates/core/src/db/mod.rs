@@ -23,7 +23,7 @@ pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
 
 /// Schema steps in order; `user_version` is how many have been applied.
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     include_str!("schema.sql"),
     include_str!("migrate_2.sql"),
     include_str!("migrate_3.sql"),
@@ -31,6 +31,7 @@ const MIGRATIONS: [&str; 7] = [
     include_str!("migrate_5.sql"),
     include_str!("migrate_6.sql"),
     include_str!("migrate_7.sql"),
+    include_str!("migrate_8.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -150,6 +151,8 @@ pub struct ModelSummary {
     pub matched: bool,
     /// Set when the model is in a group with at least two parts on disk.
     pub group: Option<GroupInfo>,
+    /// Stored names of the model's own guide images, in the order they were added.
+    pub images: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -610,7 +613,9 @@ impl Db {
                     f.favorite,
                     CASE WHEN f.hash IS NULL OR f.status NOT IN (1, 2) THEN 1 ELSE
                       (SELECT count(*) FROM files d WHERE d.hash = f.hash AND d.status IN (1, 2)) END,
-                    {ARCHIVE}
+                    {ARCHIVE},
+                    (SELECT group_concat(image) FROM
+                       (SELECT image FROM file_images WHERE file_id = f.id ORDER BY position))
              FROM shown s JOIN files f ON f.id = s.id
              LEFT JOIN meshes m ON m.hash = f.hash
              LEFT JOIN model_groups g ON g.id = f.group_id
@@ -659,13 +664,11 @@ impl Db {
                             index: r.get::<_, i64>(19)? + 1,
                             size: group_size,
                             in_view: r.get(20)?,
-                            images: r
-                                .get::<_, Option<String>>(21)?
-                                .map(|list| list.split(',').map(String::from).collect())
-                                .unwrap_or_default(),
+                            images: image_list(r.get(21)?),
                         }),
                         _ => None,
                     },
+                    images: image_list(r.get(25)?),
                 })
             })?
             .collect::<Result<Vec<_>>>()?;
@@ -773,6 +776,45 @@ impl Db {
             }
         }
         tx.commit()
+    }
+
+    /// Adds guide images (names from `ImageStore`) after the model's current ones.
+    /// An image the model already has keeps its place.
+    pub fn add_model_images(&mut self, id: i64, images: &[String]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let exists: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM files WHERE id = ?1)", [id], |r| {
+            r.get(0)
+        })?;
+        if !exists {
+            return Err(user_error("the model is no longer indexed".into()));
+        }
+        {
+            let mut insert = tx.prepare(
+                "INSERT OR IGNORE INTO file_images (file_id, image, position)
+                 SELECT ?1, ?2, coalesce(max(position) + 1, 0) FROM file_images WHERE file_id = ?1",
+            )?;
+            for image in images {
+                insert.execute(params![id, image])?;
+            }
+        }
+        tx.commit()
+    }
+
+    /// Removes one guide image from a model, or all of them with `None`.
+    pub fn remove_model_image(&mut self, id: i64, image: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM file_images WHERE file_id = ?1 AND (?2 IS NULL OR image = ?2)",
+            params![id, image],
+        )?;
+        Ok(())
+    }
+
+    /// Guide images some group or model still uses; the rest can be deleted.
+    pub fn images_in_use(&self) -> Result<HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT image FROM group_images UNION SELECT image FROM file_images")?;
+        stmt.query_map([], |r| r.get(0))?.collect()
     }
 
     /// Models with identical copies on disk, and the space the extra copies take.
@@ -954,6 +996,14 @@ fn merge_into(tx: &Transaction, keep: i64, from: i64) -> Result<()> {
          WHERE id = ?1",
         [keep, from],
     )?;
+    // Guide images of `from` go after those of `keep`.
+    tx.execute(
+        "INSERT OR IGNORE INTO file_images (file_id, image, position)
+         SELECT ?1, image, position + (SELECT coalesce(max(position) + 1, 0)
+                                       FROM file_images WHERE file_id = ?1)
+         FROM file_images WHERE file_id = ?2",
+        [keep, from],
+    )?;
     tx.execute("DELETE FROM search WHERE rowid = ?1", [from])?;
     tx.execute("DELETE FROM files WHERE id = ?1", [from])?;
     tx.execute(
@@ -1089,6 +1139,12 @@ fn model_filter(q: &ModelQuery) -> Filter {
 /// Parses a `group_concat` of ids.
 fn parse_ids(list: Option<String>) -> Vec<i64> {
     list.map(|s| s.split(',').filter_map(|id| id.parse().ok()).collect())
+        .unwrap_or_default()
+}
+
+/// Stored image names from `group_concat`; they never contain commas.
+fn image_list(list: Option<String>) -> Vec<String> {
+    list.map(|s| s.split(',').map(String::from).collect())
         .unwrap_or_default()
 }
 
@@ -1604,6 +1660,60 @@ mod tests {
     }
 
     #[test]
+    fn models_keep_their_own_guide_images_and_follow_moves() {
+        let mut db = Db::open_in_memory().unwrap();
+        let ids = library(&mut db);
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let images = |db: &Db, id: i64| {
+            all(db)
+                .into_iter()
+                .find(|m| m.id == id)
+                .map(|m| m.images)
+                .unwrap_or_default()
+        };
+        db.add_model_images(ids["hook"], &names(&["front.png", "back.jpg"]))
+            .unwrap();
+        db.add_model_images(ids["hook"], &names(&["front.png", "side.webp"]))
+            .unwrap();
+        assert_eq!(images(&db, ids["hook"]), ["front.png", "back.jpg", "side.webp"]);
+        assert!(images(&db, ids["benchy"]).is_empty());
+        assert!(db.add_model_images(999, &names(&["x.png"])).is_err());
+
+        db.remove_model_image(ids["hook"], Some("back.jpg")).unwrap();
+        assert_eq!(images(&db, ids["hook"]), ["front.png", "side.webp"]);
+
+        // Moved outside the app: the images stay with the content.
+        let root = db.roots().unwrap()[0].clone();
+        let moved = vec![
+            found("toys/Dragon_v2.stl", 1),
+            found("toys/benchy.stl", 2),
+            found("home/vase 50%.stl", 3),
+            found("shelf/hook.stl", 4),
+        ];
+        let jobs = scan(&mut db, &root, moved);
+        finish(&mut db, &jobs, |j| j.size as u8);
+        assert_eq!(images(&db, ids["hook"]), ["front.png", "side.webp"]);
+
+        // Group and model images are both kept from the sweep.
+        let g = db
+            .create_group("Pair", &[ids["benchy"], ids["Dragon_v2"]])
+            .unwrap();
+        db.add_group_images(g.id, &names(&["front.png", "kit.png"]))
+            .unwrap();
+        let in_use = db.images_in_use().unwrap();
+        assert_eq!(in_use.len(), 3);
+        db.remove_model_image(ids["hook"], None).unwrap();
+        assert!(images(&db, ids["hook"]).is_empty());
+        assert_eq!(db.images_in_use().unwrap().len(), 2);
+
+        // Dropping a long-missing row frees its images.
+        db.add_model_images(ids["hook"], &names(&["gone.png"])).unwrap();
+        db.file_trashed(ids["hook"]).unwrap();
+        db.purge_missing(-10).unwrap();
+        assert!(!db.images_in_use().unwrap().contains("gone.png"));
+    }
+
+    #[test]
     fn finds_duplicates_and_the_space_they_waste() {
         let mut db = Db::open_in_memory().unwrap();
         let root = db.add_root("/r").unwrap();
@@ -1853,7 +1963,7 @@ mod tests {
 
         let db = Db::init(conn).unwrap();
         assert_eq!(
-            db.group_images().unwrap(),
+            db.images_in_use().unwrap(),
             std::collections::HashSet::from(["a.png".to_string()])
         );
     }

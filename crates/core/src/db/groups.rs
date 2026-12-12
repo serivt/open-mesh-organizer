@@ -3,7 +3,7 @@
 //! A model is in at most one group. A group is only shown while at least two of its
 //! parts are on disk; parts in the trash keep their group so a restore brings it back.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use rusqlite::{Transaction, params, params_from_iter};
 use serde::Serialize;
@@ -135,12 +135,6 @@ impl Db {
             params![id, image],
         )?;
         Ok(())
-    }
-
-    /// Guide images some group still uses; the rest can be deleted.
-    pub fn group_images(&self) -> Result<HashSet<String>> {
-        let mut stmt = self.conn.prepare("SELECT DISTINCT image FROM group_images")?;
-        stmt.query_map([], |r| r.get(0))?.collect()
     }
 
     /// Dissolves a group; its models stay, ungrouped.
@@ -524,7 +518,7 @@ mod tests {
             page.items[0].group.as_ref().unwrap().images.clone()
         };
         assert_eq!(images(&db), ["front.png", "back.jpg", "side.webp"]);
-        assert_eq!(db.group_images().unwrap().len(), 3);
+        assert_eq!(db.images_in_use().unwrap().len(), 3);
 
         db.remove_group_image(g.id, Some("back.jpg")).unwrap();
         assert_eq!(images(&db), ["front.png", "side.webp"]);
@@ -535,7 +529,7 @@ mod tests {
         // Dissolving a group frees its images for the sweep.
         db.add_group_images(g.id, &names(&["x.png"])).unwrap();
         db.delete_group(g.id).unwrap();
-        assert!(db.group_images().unwrap().is_empty());
+        assert!(db.images_in_use().unwrap().is_empty());
     }
 
     #[test]

@@ -29,9 +29,9 @@ struct AppState {
 }
 
 impl AppState {
-    /// Deletes guide images no group uses any more.
+    /// Deletes guide images no group or model uses any more.
     fn sweep_images(&self) -> CmdResult<()> {
-        let in_use = self.db.lock().map_err(err)?.group_images().map_err(err)?;
+        let in_use = self.db.lock().map_err(err)?.images_in_use().map_err(err)?;
         self.images.sweep(&in_use).map_err(err)
     }
 }
@@ -228,6 +228,33 @@ fn remove_group_image(state: State<AppState>, group_id: i64, name: Option<String
         .lock()
         .map_err(err)?
         .remove_group_image(group_id, name.as_deref())
+        .map_err(err)?;
+    state.sweep_images()
+}
+
+/// Copies the chosen pictures into the app's data and adds them to the model's own
+/// guide images. Returns their stored names.
+#[tauri::command(async)]
+fn add_model_images(state: State<AppState>, id: i64, paths: Vec<String>) -> CmdResult<Vec<String>> {
+    let names = paths
+        .iter()
+        .map(|p| state.images.import(Path::new(p)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let added = state.db.lock().map_err(err)?.add_model_images(id, &names);
+    // Copies of a failed add would otherwise linger until the next start.
+    state.sweep_images()?;
+    added.map_err(err)?;
+    Ok(names)
+}
+
+/// Removes one guide image from a model, or all of them when `name` is absent.
+#[tauri::command(async)]
+fn remove_model_image(state: State<AppState>, id: i64, name: Option<String>) -> CmdResult<()> {
+    state
+        .db
+        .lock()
+        .map_err(err)?
+        .remove_model_image(id, name.as_deref())
         .map_err(err)?;
     state.sweep_images()
 }
@@ -547,7 +574,7 @@ pub fn run() {
                 images,
                 extracted,
             });
-            // Images of groups dissolved since the last run.
+            // Images of groups dissolved or models dropped since the last run.
             let _ = app.state::<AppState>().sweep_images();
             Ok(())
         })
@@ -595,7 +622,9 @@ pub fn run() {
             group_suggestions,
             group_tag_targets,
             add_group_images,
-            remove_group_image
+            remove_group_image,
+            add_model_images,
+            remove_model_image
         ])
         .run(tauri::generate_context!())
         .expect("error while running Open Mesh Organizer");

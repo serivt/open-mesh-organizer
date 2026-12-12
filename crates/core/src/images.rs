@@ -1,4 +1,4 @@
-//! Guide images for groups, chosen by the user. They are copied into the app's own
+//! Guide images for groups and models, chosen by the user. They are copied into the app's own
 //! data directory, named by content hash, so the original file is never touched and
 //! moving or deleting it later does not lose the picture.
 
@@ -52,7 +52,7 @@ impl ImageStore {
         valid_name(name).then(|| fs::read(self.dir.join(name)).ok())?
     }
 
-    /// Deletes stored images no group uses any more.
+    /// Deletes stored images no group or model uses any more.
     pub fn sweep(&self, in_use: &HashSet<String>) -> io::Result<()> {
         for entry in fs::read_dir(&self.dir)?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();

@@ -260,9 +260,14 @@
       groupItems.push(
         { label: `Select all ${group.size} parts`, run: () => selectGroup(group) },
         { label: `Rename group “${group.name}”…`, run: () => actions.renameGroup(group) },
-        { label: 'Add guide images…', run: () => actions.addGroupImages(group, models[0]) },
+        { label: 'Add guide images to group…', run: () => actions.addGroupImages(group, models[0]) },
         ...(group.images.length > 0
-          ? [{ label: `Remove all ${group.images.length} guide images`, run: () => actions.removeGroupImage(group) }]
+          ? [
+              {
+                label: `Remove all ${group.images.length} group guide images`,
+                run: () => actions.removeGroupImage(group),
+              },
+            ]
           : []),
         { label: `Ungroup “${group.name}”`, run: () => actions.dissolveGroup(group) },
       );
@@ -291,6 +296,15 @@
           disabled: !one || one.archive !== null,
           run: () => actions.rename(one!),
         },
+        { label: 'Add guide images…', disabled: !one, run: () => actions.addModelImages(one!).catch(() => {}) },
+        ...(one && one.images.length > 0
+          ? [
+              {
+                label: `Remove ${one.images.length === 1 ? 'guide image' : `all ${one.images.length} guide images`}`,
+                run: () => actions.removeModelImage(one).catch(() => {}),
+              },
+            ]
+          : []),
         'separator',
         ...groupItems,
         'separator',

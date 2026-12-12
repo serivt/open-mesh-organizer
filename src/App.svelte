@@ -291,16 +291,27 @@
     if (ok) await mutate(() => api.deleteGroup(group.id)).catch(() => {});
   }
 
+  /** Where to start picking pictures: reference pictures usually sit next to the models. */
+  function folderOf(model: ModelSummary) {
+    const root = roots.find((r) => r.id === model.rootId);
+    // A model inside an archive starts next to the archive.
+    const rel = model.archive ?? model.relPath;
+    return root ? absolutePath(root.path, rel.split('/').slice(0, -1).join('/')) : undefined;
+  }
+
   async function addGroupImages(group: GroupInfo, near: ModelSummary) {
     await run(async () => {
-      // Reference pictures usually sit next to the models.
-      const root = roots.find((r) => r.id === near.rootId);
-      const folder = root ? absolutePath(root.path, near.relPath.split('/').slice(0, -1).join('/')) : undefined;
-      const paths = await api.pickImages(folder);
+      const paths = await api.pickImages(folderOf(near));
       if (paths.length === 0) return;
       await api.addGroupImages(group.id, paths);
       version++;
     });
+  }
+
+  async function addModelImages(model: ModelSummary) {
+    const paths = await api.pickImages(folderOf(model));
+    if (paths.length === 0) return [];
+    return mutate(() => api.addModelImages(model.id, paths));
   }
 
   const modelActions: ModelActions = {
@@ -328,6 +339,8 @@
     dissolveGroup,
     addGroupImages,
     removeGroupImage: (g, name) => mutate(() => api.removeGroupImage(g.id, name)).catch(() => {}),
+    addModelImages,
+    removeModelImage: (m, name) => mutate(() => api.removeModelImage(m.id, name)),
   };
 
   function toggleFormatFilter(format: ModelFormat) {
@@ -555,6 +568,8 @@
       {tags}
       onaddimages={modelActions.addGroupImages}
       onremoveimage={modelActions.removeGroupImage}
+      onaddmodelimages={modelActions.addModelImages}
+      onremovemodelimage={modelActions.removeModelImage}
       onclose={() => (viewing = null)}
     />
   {/await}

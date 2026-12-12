@@ -65,6 +65,11 @@ export const addGroupImages = (groupId: number, paths: string[]) =>
 /** Removes one guide image, or all of them without `name`. */
 export const removeGroupImage = (groupId: number, name?: string) =>
   invoke<void>('remove_group_image', { groupId, name: name ?? null });
+/** Copies the pictures into the app's data and adds them to the model's own guide images. */
+export const addModelImages = (id: number, paths: string[]) => invoke<string[]>('add_model_images', { id, paths });
+/** Removes one of the model's own guide images, or all of them without `name`. */
+export const removeModelImage = (id: number, name?: string) =>
+  invoke<void>('remove_model_image', { id, name: name ?? null });
 /** All parts of a group on disk, by name. */
 export const groupParts = async (groupId: number) =>
   (await queryModels({ groupId, offset: 0, limit: 1000 })).items;

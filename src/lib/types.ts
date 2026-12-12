@@ -66,6 +66,8 @@ export interface ModelSummary {
   matched: boolean;
   /** Set when the model is in a group with at least two parts on disk. */
   group: GroupInfo | null;
+  /** Stored names of the model's own guide images, served by `imageUrl`. */
+  images: string[];
 }
 
 export interface GroupInfo {
@@ -202,6 +204,10 @@ export interface ModelActions {
   addGroupImages: (group: GroupInfo, near: ModelSummary) => Promise<void>;
   /** Remove one guide image, or all of them without `name`. */
   removeGroupImage: (group: GroupInfo, name?: string) => Promise<void>;
+  /** Pick pictures for the model itself; resolves to the stored names added. */
+  addModelImages: (model: ModelSummary) => Promise<string[]>;
+  /** Remove one of the model's own guide images, or all of them without `name`. */
+  removeModelImage: (model: ModelSummary, name?: string) => Promise<void>;
   rename: (model: ModelSummary) => void;
   /** Resolves true if the models were moved to the trash. */
   trash: (models: ModelSummary[]) => Promise<boolean>;

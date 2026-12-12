@@ -14,10 +14,14 @@
     /** Pick guide images for the group, starting in the folder of `near`. */
     onaddimages: (group: GroupInfo, near: ModelSummary) => Promise<void>;
     onremoveimage: (group: GroupInfo, name: string) => Promise<void>;
+    /** Pick guide images for one model; resolves to the stored names added. */
+    onaddmodelimages: (model: ModelSummary) => Promise<string[]>;
+    onremovemodelimage: (model: ModelSummary, name: string) => Promise<void>;
     onclose: () => void;
   }
 
-  let { model, tags, onaddimages, onremoveimage, onclose }: Props = $props();
+  let { model, tags, onaddimages, onremoveimage, onaddmodelimages, onremovemodelimage, onclose }: Props =
+    $props();
 
   const tagsById = $derived(new Map(tags.map((t) => [t.id, t])));
 
@@ -34,7 +38,9 @@
   let progress = $state<number | null>(null);
   let loading = $state(true);
   let error = $state<string | null>(null);
-  /** Index of the guide image shown full size. */
+  /** Own guide images changed here, by model id; newer than the copies in `parts`. */
+  let edited = $state.raw(new Map<number, string[]>());
+  /** Index in `guides` of the guide image shown full size. */
   let zoomed = $state<number | null>(null);
   /** Bumped to reload the parts after the group changes. */
   let reload = $state(0);
@@ -42,8 +48,14 @@
   let showSupports = $state(true);
 
   const group = $derived(current.group);
+  const grouped = $derived(group !== null && parts.length > 1);
   // Parts are reloaded after an image change; `current` may be an older copy.
-  const images = $derived(parts.find((p) => p.id === current.id)?.group?.images ?? group?.images ?? []);
+  const fresh = $derived(parts.find((p) => p.id === current.id) ?? current);
+  const groupImages = $derived(fresh.group?.images ?? []);
+  const ownImages = $derived(edited.get(current.id) ?? fresh.images);
+  /** Every guide image on screen, the group's first; zooming steps through all. */
+  const guides = $derived([...(grouped ? groupImages : []), ...(together ? [] : ownImages)]);
+  const showSide = $derived(grouped || ownImages.length > 0);
   const index = $derived(parts.findIndex((p) => p.id === current.id));
   const size = $derived.by(() => {
     if (meshes.length === 0) return together ? null : current.dims;
@@ -146,8 +158,28 @@
     reload++;
   }
 
+  function setOwnImages(model: ModelSummary, list: string[]) {
+    edited = new Map(edited).set(model.id, list);
+  }
+
+  async function addOwnImages() {
+    const model = current;
+    const before = ownImages;
+    const added = await onaddmodelimages(model).catch(() => []);
+    setOwnImages(model, [...before, ...added.filter((name) => !before.includes(name))]);
+  }
+
+  async function removeOwnImage(name: string) {
+    const model = current;
+    const before = ownImages;
+    await onremovemodelimage(model, name).then(
+      () => setOwnImages(model, before.filter((n) => n !== name)),
+      () => {},
+    );
+  }
+
   function zoomStep(delta: number) {
-    if (zoomed !== null) zoomed = (zoomed + delta + images.length) % images.length;
+    if (zoomed !== null) zoomed = (zoomed + delta + guides.length) % guides.length;
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -202,6 +234,11 @@
         <button onclick={() => step(1)} title="Next part (→)">›</button>
       </div>
     {/if}
+    {#if !showSide}
+      <button onclick={addOwnImages} title="Pick pictures to guide printing or painting this model">
+        Guide images
+      </button>
+    {/if}
     <button onclick={() => scene?.frame()} title="Frame model (F)">Frame</button>
     <button onclick={onclose} title="Close (Esc or Space)">Close</button>
   </header>
@@ -224,49 +261,72 @@
       {/if}
     </div>
 
-    {#if group && parts.length > 1}
-      <!-- Every part of the group; pick one to show it alone. -->
-      <aside class="part-list" style:--group={groupColor(group.id)} aria-label="Parts of {group.name}">
-        {#each images as name, i (name)}
-          <div class="guide">
-            <button class="guide-image" onclick={() => (zoomed = i)} title="Guide image: click to enlarge">
-              <img src={imageUrl(name)} alt="Guide {i + 1} for {group.name}" draggable="false" />
-            </button>
-            <button class="guide-remove" onclick={() => removeImage(name)} title="Remove this guide image">×</button>
-          </div>
-        {/each}
-        <button class="add-guide" onclick={addImages} title="Pick pictures to guide assembly">
-          + Guide images
+    {#snippet guide(name: string, index: number, remove: (name: string) => void)}
+      <div class="guide">
+        <button class="guide-image" onclick={() => (zoomed = index)} title="Guide image: click to enlarge">
+          <img src={imageUrl(name)} alt="Guide {index + 1}" draggable="false" />
         </button>
-        <button class="all" class:active={together} onclick={() => (together = true)} title="Show all parts (A)">
-          All {parts.length} parts
-        </button>
-        {#each parts as part, i (part.id)}
-          <button
-            class="part"
-            class:active={!together && part.id === current.id}
-            onclick={() => show(part)}
-            title={part.relPath}
-          >
-            <span class="thumb">
-              {#if part.hasThumb && part.hash}
-                <img src={thumbUrl(part.hash)} alt="" draggable="false" decoding="async" />
-              {/if}
-              {#if together}
-                <span class="swatch" style:background={partColor(i)}></span>
-              {/if}
-            </span>
-            <span class="part-name">{displayName(part.name)}</span>
+        <button class="guide-remove" onclick={() => remove(name)} title="Remove this guide image">×</button>
+      </div>
+    {/snippet}
+
+    {#if showSide}
+      <!-- Guide images, and every part of the group; pick a part to show it alone. -->
+      <aside
+        class="part-list"
+        style:--group={grouped && group ? groupColor(group.id) : 'var(--accent)'}
+        aria-label={grouped && group ? `Parts of ${group.name}` : 'Guide images'}
+      >
+        {#if grouped && group}
+          {#each groupImages as name, i (name)}
+            {@render guide(name, i, removeImage)}
+          {/each}
+          <button class="add-guide" onclick={addImages} title="Pick pictures to guide assembly of the whole group">
+            + Group images
           </button>
-        {/each}
+        {/if}
+        {#if !together}
+          {#if grouped}
+            <span class="side-label">This part</span>
+          {/if}
+          {#each ownImages as name, i (name)}
+            {@render guide(name, (grouped ? groupImages.length : 0) + i, removeOwnImage)}
+          {/each}
+          <button class="add-guide" onclick={addOwnImages} title="Pick pictures for this model only">
+            + {grouped ? 'Part' : 'Guide'} images
+          </button>
+        {/if}
+        {#if grouped && group}
+          <button class="all" class:active={together} onclick={() => (together = true)} title="Show all parts (A)">
+            All {parts.length} parts
+          </button>
+          {#each parts as part, i (part.id)}
+            <button
+              class="part"
+              class:active={!together && part.id === current.id}
+              onclick={() => show(part)}
+              title={part.relPath}
+            >
+              <span class="thumb">
+                {#if part.hasThumb && part.hash}
+                  <img src={thumbUrl(part.hash)} alt="" draggable="false" decoding="async" />
+                {/if}
+                {#if together}
+                  <span class="swatch" style:background={partColor(i)}></span>
+                {/if}
+              </span>
+              <span class="part-name">{displayName(part.name)}</span>
+            </button>
+          {/each}
+        {/if}
       </aside>
     {/if}
   </div>
 
-  {#if zoomed !== null && images[zoomed]}
+  {#if zoomed !== null && guides[zoomed]}
     <div class="zoom" role="presentation" onclick={() => (zoomed = null)}>
-      <img src={imageUrl(images[zoomed])} alt="Guide {zoomed + 1} for {group?.name}" />
-      {#if images.length > 1}
+      <img src={imageUrl(guides[zoomed])} alt="Guide {zoomed + 1}" />
+      {#if guides.length > 1}
         <button
           class="zoom-nav prev"
           onclick={(e) => {
@@ -283,7 +343,7 @@
           }}
           title="Next image (→)">›</button
         >
-        <span class="zoom-count">{zoomed + 1} / {images.length}</span>
+        <span class="zoom-count">{zoomed + 1} / {guides.length}</span>
       {/if}
     </div>
   {/if}
@@ -492,6 +552,12 @@
 
   .add-guide {
     border-style: dashed;
+    color: var(--muted);
+  }
+
+  .side-label {
+    margin-top: 4px;
+    font-size: 11px;
     color: var(--muted);
   }
 
