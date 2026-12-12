@@ -319,6 +319,8 @@ fn memory_cost(job: &Job) -> u64 {
         Format::Obj => size * 3,
         // Indexed vertices expand into a triangle soup about twice the file size.
         Format::Ctp => size * 3,
+        // Possibly zstd-compressed, then indexed meshes expanded into a triangle soup.
+        Format::Blend => size * 10,
     }
 }
 

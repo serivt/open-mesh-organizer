@@ -18,6 +18,8 @@ walkdir = "3.1"
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
 sevenz-rust2 = { version = "0.28", default-features = false }
 crc32fast = "1.5"
+flate2 = "1.1"
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }

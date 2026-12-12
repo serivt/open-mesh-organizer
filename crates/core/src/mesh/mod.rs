@@ -1,5 +1,6 @@
 //! Mesh parsing. Every format is reduced to a stream of triangles in millimetres.
 
+pub mod blend;
 pub mod ctp;
 pub mod obj;
 pub mod stl;
@@ -112,10 +113,17 @@ pub enum Format {
     Obj = 3,
     /// ChiTuBox project.
     Ctp = 4,
+    Blend = 5,
 }
 
 impl Format {
-    pub const ALL: [Format; 4] = [Format::Stl, Format::ThreeMf, Format::Obj, Format::Ctp];
+    pub const ALL: [Format; 5] = [
+        Format::Stl,
+        Format::ThreeMf,
+        Format::Obj,
+        Format::Ctp,
+        Format::Blend,
+    ];
 
     pub fn from_path(path: &Path) -> Option<Format> {
         let ext = path.extension()?.to_str()?;
@@ -127,6 +135,8 @@ impl Format {
             Some(Format::Obj)
         } else if ext.eq_ignore_ascii_case("ctp") {
             Some(Format::Ctp)
+        } else if ext.eq_ignore_ascii_case("blend") {
+            Some(Format::Blend)
         } else {
             None
         }
@@ -138,6 +148,7 @@ impl Format {
             2 => Some(Format::ThreeMf),
             3 => Some(Format::Obj),
             4 => Some(Format::Ctp),
+            5 => Some(Format::Blend),
             _ => None,
         }
     }
@@ -149,6 +160,7 @@ impl Format {
             Format::ThreeMf => "3mf",
             Format::Obj => "obj",
             Format::Ctp => "ctp",
+            Format::Blend => "blend",
         }
     }
 
@@ -210,6 +222,8 @@ mod tests {
         assert_eq!(Format::from_path(Path::new("x.3Mf")), Some(Format::ThreeMf));
         assert_eq!(Format::from_path(Path::new("x.OBJ")), Some(Format::Obj));
         assert_eq!(Format::from_path(Path::new("Maria.ctp")), Some(Format::Ctp));
+        assert_eq!(Format::from_path(Path::new("Bust.Blend")), Some(Format::Blend));
+        assert_eq!(Format::from_path(Path::new("Bust.blend1")), None);
         assert_eq!(Format::from_path(Path::new("x.step")), None);
         assert_eq!(Format::from_path(Path::new("stl")), None);
     }

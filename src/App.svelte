@@ -451,7 +451,7 @@
     {#if roots.length === 0}
       <div class="empty">
         <p>
-          Pick a folder with STL, 3MF, OBJ or ChiTuBox (.ctp) files, loose or in .zip, .7z or .rar archives. Nothing is
+          Pick a folder with STL, 3MF, OBJ, ChiTuBox (.ctp) or Blender (.blend) files, loose or in .zip, .7z or .rar archives. Nothing is
           copied or moved.
         </p>
         <button onclick={addFolder}>Add folder…</button>

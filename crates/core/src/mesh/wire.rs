@@ -16,7 +16,7 @@
 //! A second block with the same layout may follow: the supports of a ChiTuBox
 //! project. The first block's bounds are the model's alone.
 
-use super::{Bounds, Format, MeshError, TriangleSource, ctp, obj, stl, threemf};
+use super::{Bounds, Format, MeshError, TriangleSource, blend, ctp, obj, stl, threemf};
 
 pub const MAGIC: &[u8; 4] = b"OMOM";
 pub const HEADER_LEN: usize = 32;
@@ -27,6 +27,7 @@ pub fn load(format: Format, data: &[u8]) -> Result<Vec<u8>, MeshError> {
         Format::Stl => Ok(encode(stl::parse(data)?.as_source())),
         Format::ThreeMf => Ok(encode(&threemf::parse(data)?.mesh)),
         Format::Obj => Ok(encode(&obj::parse(data)?)),
+        Format::Blend => Ok(encode(&blend::parse(data)?)),
         Format::Ctp => {
             let mut out = encode(&ctp::parse(data)?);
             let supports = ctp::supports(data);
