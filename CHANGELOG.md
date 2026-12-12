@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Models inside `.rar` archives (RAR 5) are indexed and viewed without extracting them.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added

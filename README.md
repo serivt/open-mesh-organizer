@@ -20,9 +20,10 @@ A lightweight, local organizer and viewer for STL, 3MF, OBJ and ChiTuBox project
   OrcaSlicer and their embedded thumbnails, OBJ (Y-up, turned Z-up like slicers do),
   and ChiTuBox projects (`.ctp`: the models as oriented on the plate, with ChiTuBox's
   own preview, supports included, as the thumbnail).
-- Models inside `.zip` and `.7z` archives, read in place without extracting: the archive
-  shows up as a folder. They can be tagged, viewed and opened in other apps, but not renamed or
-  trashed.
+- Models inside `.zip`, `.7z` and `.rar` (RAR 5) archives, read in place without
+  extracting: the archive shows up as a folder. They can be tagged, viewed and opened in
+  other apps, but not renamed or trashed. Encrypted and multi-volume archives are not
+  read.
 - 3D viewer (Space or double-click): rotate, zoom, pan, size in millimetres.
   Large models load with a progress bar. ChiTuBox projects show their supports, which
   the Supports checkbox (or `S`) hides.
