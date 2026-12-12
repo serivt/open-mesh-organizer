@@ -1,4 +1,4 @@
-//! Models inside `.zip` and `.7z` archives, listed and read in place: nothing is
+//! Models inside `.zip`, `.7z` and `.rar` archives, listed and read in place: nothing is
 //! extracted to disk. An archive is indexed like a folder, so a model inside `pack.zip`
 //! gets the index path `pack.zip/inner/model.stl`, and its row keeps the part after the
 //! archive (`inner/model.stl`) as its entry.
@@ -12,6 +12,8 @@ use zip::ZipArchive;
 use zip::result::ZipError;
 
 use crate::mesh::Format;
+
+mod rar;
 
 /// Entries this large are not models; reading one would exhaust memory.
 const MAX_ENTRY: u64 = 4 << 30;
@@ -32,6 +34,7 @@ pub struct Entry {
 enum Kind {
     Zip,
     SevenZip,
+    Rar,
 }
 
 fn kind(path: &Path) -> Option<Kind> {
@@ -40,6 +43,8 @@ fn kind(path: &Path) -> Option<Kind> {
         Some(Kind::Zip)
     } else if ext.eq_ignore_ascii_case("7z") {
         Some(Kind::SevenZip)
+    } else if ext.eq_ignore_ascii_case("rar") {
+        Some(Kind::Rar)
     } else {
         None
     }
@@ -74,6 +79,15 @@ pub fn entries(path: &Path) -> io::Result<Vec<Entry>> {
                 }
             }
         }
+        Some(Kind::Rar) => {
+            // Links and files split across volumes are left out; encrypted files are
+            // listed so they show why they cannot be read.
+            for file in rar::entries(path)?.iter().take(MAX_ENTRIES) {
+                if file.has_data() {
+                    push(&file.name, file.size);
+                }
+            }
+        }
         _ => {
             let mut zip = open_zip(path)?;
             for i in 0..zip.len().min(MAX_ENTRIES) {
@@ -100,6 +114,7 @@ pub fn read(path: &Path, entry: Option<&str>) -> io::Result<Vec<u8>> {
     };
     match kind(path) {
         Some(Kind::SevenZip) => read_7z(path, entry),
+        Some(Kind::Rar) => rar::read(path, entry, MAX_ENTRY),
         _ => read_zip(path, entry),
     }
 }
@@ -225,6 +240,8 @@ pub(crate) mod tests {
         zip.finish().unwrap();
     }
 
+    pub(crate) use super::rar::tests::write_rar;
+
     /// Writes a solid 7z with the given files.
     pub(crate) fn write_7z(path: &Path, files: &[(&str, &[u8])]) {
         use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
@@ -315,6 +332,30 @@ pub(crate) mod tests {
 
         std::fs::write(dir.join("broken.7z"), b"not a 7z").unwrap();
         assert!(entries(&dir.join("broken.7z")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lists_and_reads_models_inside_rar() {
+        let dir = std::env::temp_dir().join(format!("omo-archive-rar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Pack.RAR");
+        write_rar(
+            &path,
+            &[
+                ("parts/head.stl", b"solid head"),
+                ("readme.txt", b"hi"),
+                ("__MACOSX/x.stl", b"m"),
+            ],
+        );
+        assert!(is_archive(&path));
+        let found = entries(&path).unwrap();
+        assert_eq!(
+            found.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            ["parts/head.stl"]
+        );
+        assert_eq!(read(&path, Some("parts/head.stl")).unwrap(), b"solid head");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

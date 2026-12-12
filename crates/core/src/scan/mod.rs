@@ -195,17 +195,23 @@ mod tests {
         );
         assert!(missing.outcome.unwrap_err().starts_with("cannot read file"));
 
-        let path = dir.join("pack.7z");
-        archive::tests::write_7z(&path, &[("parts/tri.stl", STL.as_bytes())]);
-        let r = process(
-            &Job {
-                entry: Some("parts/tri.stl".into()),
-                ..job(path)
-            },
-            |_| None,
-            &thumbs,
-        );
-        assert_eq!(r.hash.unwrap(), *blake3::hash(STL.as_bytes()).as_bytes());
+        for name in ["pack.7z", "pack.rar"] {
+            let path = dir.join(name);
+            if name.ends_with("7z") {
+                archive::tests::write_7z(&path, &[("parts/tri.stl", STL.as_bytes())]);
+            } else {
+                archive::tests::write_rar(&path, &[("parts/tri.stl", STL.as_bytes())]);
+            }
+            let r = process(
+                &Job {
+                    entry: Some("parts/tri.stl".into()),
+                    ..job(path)
+                },
+                |_| None,
+                &thumbs,
+            );
+            assert_eq!(r.hash.unwrap(), *blake3::hash(STL.as_bytes()).as_bytes());
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
