@@ -1,11 +1,18 @@
 <script lang="ts">
-  // Viewer side panel: what is on screen (dimensions, layer of the preview) and the
-  // viewer settings. The layer slider itself sits on the scene.
+  // Viewer side panel: scale and layer of what is on screen, and the viewer
+  // settings. The layer slider itself sits on the scene. Scaling only changes the
+  // view: the file is never touched.
   import { LAYER_HEIGHT } from '../lib/viewerSettings';
 
   interface Props {
-    /** X, Y and Z extents in mm, or null while unknown. */
+    /** X, Y and Z extents in the file, in mm, or null while unknown. */
     size: number[] | null;
+    /** Scale per axis, 1 being the file's size. */
+    scale: number[];
+    /** Scaling one axis scales the others alike. */
+    uniform: boolean;
+    onscale: (scale: number[]) => void;
+    onuniform: (uniform: boolean) => void;
     /** Height of the model above the bed, in mm; 0 while nothing is shown. */
     height: number;
     layerHeight: number;
@@ -15,9 +22,53 @@
     onlayerheight: (value: number) => void;
   }
 
-  let { size, height, layerHeight, layer, count, onlayerheight }: Props = $props();
+  let { size, scale, uniform, onscale, onuniform, height, layerHeight, layer, count, onlayerheight }: Props =
+    $props();
+
+  /** Ratio limits, as factors. */
+  const RATIO = { min: 0.01, max: 10 };
+  const AXES = [
+    { name: 'X', color: '#e0605a' },
+    { name: 'Y', color: '#5bb86a' },
+    { name: 'Z', color: '#5a8ee0' },
+  ];
 
   const z = $derived(layer === null ? height : Math.min(layer * layerHeight, height));
+  const scaled = $derived(scale.some((f) => f !== 1));
+
+  /** Reads a number field; puts the shown value back when it is not a positive number. */
+  function read(e: Event, shown: string): number | null {
+    const input = e.currentTarget as HTMLInputElement;
+    const value = Number(input.value);
+    if (Number.isFinite(value) && value > 0) return value;
+    input.value = shown;
+    return null;
+  }
+
+  function setRatio(axis: number, factor: number, input: HTMLInputElement) {
+    const f = Math.min(RATIO.max, Math.max(RATIO.min, factor));
+    onscale(uniform ? [f, f, f] : scale.map((old, i) => (i === axis ? f : old)));
+    // The field keeps what was typed when the value does not change.
+    input.value = input.dataset.kind === 'ratio' ? pct(f) : mm(size![axis] * f);
+  }
+
+  function setSize(axis: number, e: Event) {
+    if (!size || size[axis] <= 0) return;
+    const value = read(e, mm(size[axis] * scale[axis]));
+    if (value !== null) setRatio(axis, value / size[axis], e.currentTarget as HTMLInputElement);
+  }
+
+  function setPercent(axis: number, e: Event) {
+    const value = read(e, pct(scale[axis]));
+    if (value !== null) setRatio(axis, value / 100, e.currentTarget as HTMLInputElement);
+  }
+
+  function toggleUniform() {
+    const next = !uniform;
+    onuniform(next);
+    // Linking makes the axes match the first one again, like a slicer's lock.
+    if (next && scaled) onscale([scale[0], scale[0], scale[0]]);
+  }
 
   function setLayerHeight(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
@@ -30,19 +81,69 @@
   }
 
   const mm = (v: number) => (v < 10 ? v.toFixed(2) : v.toFixed(1));
+  const pct = (f: number) => (f * 100).toFixed(1);
 </script>
 
 <aside class="info" aria-label="Model information">
   <section>
-    <h4>Dimensions</h4>
-    <dl>
-      <dt class="x">X</dt>
-      <dd>{size ? `${mm(size[0])} mm` : '–'}</dd>
-      <dt class="y">Y</dt>
-      <dd>{size ? `${mm(size[1])} mm` : '–'}</dd>
-      <dt class="z">Z</dt>
-      <dd>{size ? `${mm(size[2])} mm` : '–'}</dd>
-    </dl>
+    <div class="heading">
+      <h4>Scale</h4>
+      {#if scaled}
+        <button class="reset" onclick={() => onscale([1, 1, 1])} title="Back to the file's size">Reset</button>
+      {/if}
+    </div>
+    <div class="scale">
+      <span></span>
+      <span class="col">Size (mm)</span>
+      <span class="col">Ratio (%)</span>
+      <span></span>
+      {#each AXES as axis, i (axis.name)}
+        <b class="axis" style:color={axis.color}>{axis.name}</b>
+        <input
+          type="number"
+          min="0"
+          step="0.1"
+          data-kind="size"
+          value={size ? mm(size[i] * scale[i]) : ''}
+          disabled={!size}
+          onchange={(e) => setSize(i, e)}
+          aria-label="{axis.name} size in mm"
+        />
+        <input
+          type="number"
+          min={RATIO.min * 100}
+          max={RATIO.max * 100}
+          step="1"
+          data-kind="ratio"
+          value={pct(scale[i])}
+          disabled={!size}
+          onchange={(e) => setPercent(i, e)}
+          aria-label="{axis.name} ratio in percent"
+        />
+        {#if i === 0}
+          <button
+            class="link"
+            class:on={uniform}
+            onclick={toggleUniform}
+            aria-pressed={uniform}
+            title={uniform ? 'Proportions kept: every axis scales together' : 'Each axis scales on its own'}
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              {#if uniform}
+                <path
+                  d="M6.5 9.5l3-3M7 4.5l1.2-1.2a2.5 2.5 0 013.5 3.5L10.5 8M9 11.5l-1.2 1.2a2.5 2.5 0 01-3.5-3.5L5.5 8"
+                />
+              {:else}
+                <path
+                  d="M7 4.5l1.2-1.2a2.5 2.5 0 013.5 3.5L10.5 8M9 11.5l-1.2 1.2a2.5 2.5 0 01-3.5-3.5L5.5 8M3 3l2 2M13 13l-2-2"
+                />
+              {/if}
+            </svg>
+          </button>
+        {/if}
+      {/each}
+    </div>
+    <p class="note">Only the view changes; the file stays as it is.</p>
   </section>
 
   <section>
@@ -72,7 +173,7 @@
 
 <style>
   .info {
-    width: 170px;
+    width: 210px;
     flex: none;
     display: flex;
     flex-direction: column;
@@ -90,11 +191,78 @@
     gap: 6px;
   }
 
+  .heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 20px;
+  }
+
   h4 {
     margin: 0;
     font-size: 12px;
     text-transform: uppercase;
     letter-spacing: 0.04em;
+    color: var(--muted);
+  }
+
+  .reset {
+    padding: 0 6px;
+    font-size: 11px;
+  }
+
+  .scale {
+    display: grid;
+    grid-template-columns: 12px 1fr 1fr 18px;
+    align-items: center;
+    gap: 4px 6px;
+  }
+
+  .col {
+    font-size: 11px;
+    color: var(--muted);
+    text-align: right;
+  }
+
+  .axis {
+    font-weight: 600;
+  }
+
+  .scale input {
+    width: 100%;
+    min-width: 0;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* The chain spans the three rows, like a slicer's proportion lock. */
+  .link {
+    grid-column: 4;
+    grid-row: 2 / span 3;
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-color: transparent;
+    background: none;
+    color: var(--muted);
+  }
+
+  .link.on {
+    color: var(--accent);
+  }
+
+  .link svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4;
+    stroke-linecap: round;
+  }
+
+  .note {
+    margin: 0;
+    font-size: 11px;
     color: var(--muted);
   }
 
@@ -114,21 +282,6 @@
     margin: 0;
     text-align: right;
     white-space: nowrap;
-  }
-
-  .x {
-    color: #e0605a;
-    font-weight: 600;
-  }
-
-  .y {
-    color: #5bb86a;
-    font-weight: 600;
-  }
-
-  .z {
-    color: #5a8ee0;
-    font-weight: 600;
   }
 
   .field {

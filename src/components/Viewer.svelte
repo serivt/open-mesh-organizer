@@ -54,6 +54,10 @@
   let modelHeight = $state(0);
   /** Layer at the top of the layer preview; null shows the whole model. */
   let layer = $state<number | null>(null);
+  /** Scale preview per axis, 1 being the file's size; the file is never changed. */
+  let scale = $state.raw([1, 1, 1]);
+  /** Scaling one axis scales the others alike. */
+  let uniform = $state(true);
 
   const group = $derived(current.group);
   const grouped = $derived(group !== null && parts.length > 1);
@@ -81,15 +85,16 @@
 
   onMount(() => {
     scene = new ModelScene(canvas);
-    // Each new model starts whole.
-    scene.onHeight = (height) => {
-      modelHeight = height;
-      layer = null;
-    };
+    scene.onHeight = (height) => (modelHeight = height);
     return () => scene?.dispose();
   });
 
   $effect(() => scene?.setSupportsVisible(showSupports));
+
+  $effect(() => {
+    const [x, y, z] = scale;
+    scene?.setScale(x, y, z);
+  });
 
   $effect(() => {
     scene?.setLayer(layer === null || layer >= layerCount ? null : layer * settings.layerHeight);
@@ -133,6 +138,9 @@
     error = null;
     progress = null;
     meshes = [];
+    // Each model starts whole and at its own size.
+    layer = null;
+    scale = [1, 1, 1];
     const loaded = list.map(() => 0);
     const totals: (number | null)[] = list.map(() => null);
     const report = () => {
@@ -216,6 +224,8 @@
   function onkeydown(e: KeyboardEvent) {
     // The grid already handled the key that opened the viewer.
     if (e.defaultPrevented) return;
+    // Typing in a field (scale, layer height) is not a shortcut.
+    if ((e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) && e.key !== 'Escape') return;
     if (zoomed !== null) {
       e.preventDefault();
       if (e.key === 'Escape' || e.key === ' ') zoomed = null;
@@ -235,8 +245,6 @@
     } else if ((e.key === 's' || e.key === 'S') && hasSupports) {
       showSupports = !showSupports;
     } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && layerCount > 0) {
-      // Number fields step their own value.
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
       e.preventDefault();
       const delta = (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 10 : 1);
       setLayer((layer ?? layerCount) + delta);
@@ -299,6 +307,10 @@
 
     <ViewerPanel
       {size}
+      {scale}
+      {uniform}
+      onscale={(next) => (scale = next)}
+      onuniform={(next) => (uniform = next)}
       height={modelHeight}
       layerHeight={settings.layerHeight}
       {layer}

@@ -18,12 +18,18 @@ export class ModelScene {
   private supports: THREE.Mesh[] = [];
   private showSupports = true;
   private bed: THREE.GridHelper | null = null;
+  /** Bounds of the parts as they lie in the file. */
+  private fileBox = new THREE.Box3();
+  /** Scale preview per axis; the file is never changed. */
+  private scale = new THREE.Vector3(1, 1, 1);
   private resize: ResizeObserver;
   private frameRequest = 0;
   private height = 0;
   private radius = 1;
   /** Layer preview: keeps what lies below the plane, in world coordinates. */
   private clip = new THREE.Plane(new THREE.Vector3(0, 0, -1), OFF);
+  /** Height of the layer preview cut, or null when whole. */
+  private cut: number | null = null;
   /** Section at the cut, drawn where the stencil says the cut plane is inside the model. */
   private cap: THREE.Mesh;
   /** Called with the height of the model above the bed whenever it is placed. */
@@ -89,8 +95,10 @@ export class ModelScene {
     for (const mesh of parts.flatMap(({ data }) => (data.supports ? [data, data.supports] : [data]))) {
       box.union(new THREE.Box3(new THREE.Vector3(...mesh.min), new THREE.Vector3(...mesh.max)));
     }
-    const size = box.getSize(new THREE.Vector3());
-    const center = new THREE.Vector3((box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, box.min.z);
+    this.fileBox = box;
+    // Each model starts whole and at its own size.
+    this.scale.set(1, 1, 1);
+    this.cut = null;
 
     this.model = new THREE.Group();
     for (const { data, color } of parts) {
@@ -102,10 +110,31 @@ export class ModelScene {
         this.model.add(supports);
       }
     }
-    // Rest the model on the bed, centred.
-    this.model.position.set(-center.x, -center.y, -center.z);
     this.scene.add(this.model);
+    this.place();
+    this.frame();
+  }
 
+  /** Scales the model on screen by a factor per axis, resting on the bed. */
+  setScale(x: number, y: number, z: number) {
+    this.scale.set(x, y, z);
+    this.place();
+    this.requestRender();
+  }
+
+  /** Rests the model on the bed, centred, at the current scale. */
+  private place() {
+    if (!this.model) return;
+    const box = this.fileBox;
+    const center = new THREE.Vector3((box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, box.min.z);
+    this.model.scale.copy(this.scale);
+    this.model.position.copy(center).multiply(this.scale).negate();
+    const size = box.getSize(new THREE.Vector3()).multiply(this.scale);
+
+    if (this.bed) {
+      this.scene.remove(this.bed);
+      this.bed.dispose();
+    }
     // 10 mm grid squares, comfortably larger than the footprint.
     const span = Math.max(20, Math.ceil((Math.max(size.x, size.y) * 1.6) / 10) * 10);
     this.bed = new THREE.GridHelper(span, span / 10, 0x7a8599, 0x4a5262);
@@ -116,12 +145,11 @@ export class ModelScene {
     this.scene.add(this.bed);
 
     this.height = size.z;
-    this.radius = Math.max(box.getBoundingSphere(new THREE.Sphere()).radius, 1);
+    this.radius = Math.max(size.length() / 2, 1);
     // Only drawn where the model is, so it just has to cover it.
     this.cap.scale.setScalar(this.radius * 4);
-    this.setLayer(null);
+    this.setLayer(this.cut);
     this.onHeight?.(this.height);
-    this.frame();
   }
 
   /**
@@ -129,6 +157,7 @@ export class ModelScene {
    * null shows it whole.
    */
   setLayer(z: number | null) {
+    this.cut = z;
     const on = z !== null && z < this.height;
     this.clip.constant = on ? z : OFF;
     this.cap.visible = on;
