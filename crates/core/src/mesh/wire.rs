@@ -39,6 +39,22 @@ pub fn load(format: Format, data: &[u8]) -> Result<Vec<u8>, MeshError> {
     }
 }
 
+/// Parses a file and hands its model's triangles to `f`, without the supports of
+/// a ChiTuBox project.
+pub fn with_model<R>(
+    format: Format,
+    data: &[u8],
+    f: impl FnOnce(&dyn TriangleSource) -> R,
+) -> Result<R, MeshError> {
+    Ok(match format {
+        Format::Stl => f(stl::parse(data)?.as_source()),
+        Format::ThreeMf => f(&threemf::parse(data)?.mesh),
+        Format::Obj => f(&obj::parse(data)?),
+        Format::Blend => f(&blend::parse(data)?),
+        Format::Ctp => f(&ctp::parse(data)?),
+    })
+}
+
 pub fn encode(src: &dyn TriangleSource) -> Vec<u8> {
     let count = src.triangle_count();
     let bounds = Bounds::of(src);

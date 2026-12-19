@@ -1,8 +1,8 @@
 <script lang="ts">
-  // Viewer side panel: scale and layer of what is on screen, and the viewer
-  // settings. The layer slider itself sits on the scene. Scaling only changes the
-  // view: the file is never touched.
-  import { LAYER_HEIGHT, PANEL_WIDTH } from '../lib/viewerSettings';
+  // Viewer side panel: scale, hollowing and layer of what is on screen, and the
+  // viewer settings. The layer slider itself sits on the scene. Scaling and
+  // hollowing only change the view: the file is never touched.
+  import { HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH } from '../lib/viewerSettings';
 
   interface Props {
     /** X, Y and Z extents in the file, in mm, or null while unknown. */
@@ -20,6 +20,17 @@
     layer: number | null;
     count: number;
     onlayerheight: (value: number) => void;
+    /** False while several parts are shown together. */
+    canHollow: boolean;
+    hollowOn: boolean;
+    /** Wall thickness, in mm. */
+    hollowWall: number;
+    hollowBusy: boolean;
+    hollowError: string | null;
+    /** Volumes of the last hollowing, in mm³. */
+    hollowResult: { volume: number; cavity: number } | null;
+    onhollow: (on: boolean) => void;
+    onhollowwall: (value: number) => void;
     /** Width in px; dragging the left edge changes it. */
     width: number;
     onwidth: (width: number) => void;
@@ -36,6 +47,14 @@
     layer,
     count,
     onlayerheight,
+    canHollow,
+    hollowOn,
+    hollowWall,
+    hollowBusy,
+    hollowError,
+    hollowResult,
+    onhollow,
+    onhollowwall,
     width,
     onwidth,
   }: Props = $props();
@@ -105,6 +124,14 @@
     if (next && scaled) onscale([scale[0], scale[0], scale[0]]);
   }
 
+  function setHollowWall(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const value = Number(input.value);
+    const clamped = Number.isFinite(value) ? Math.min(HOLLOW_WALL.max, Math.max(HOLLOW_WALL.min, value)) : hollowWall;
+    input.value = String(clamped);
+    if (clamped !== hollowWall) onhollowwall(clamped);
+  }
+
   function setLayerHeight(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
     const value = Number(input.value);
@@ -117,6 +144,8 @@
 
   const mm = (v: number) => (v < 10 ? v.toFixed(2) : v.toFixed(1));
   const pct = (f: number) => (f * 100).toFixed(1);
+  /** mm³ as ml. */
+  const ml = (v: number) => (v < 100_000 ? (v / 1000).toFixed(1) : Math.round(v / 1000).toLocaleString());
 </script>
 
 <div class="panel" style:width="{width}px">
@@ -194,6 +223,61 @@
         {/each}
       </div>
       <p class="note">Only the view changes; the file stays as it is.</p>
+    </section>
+
+    <section>
+      <div class="heading">
+        <h4>Hollow</h4>
+        <input
+          type="checkbox"
+          checked={hollowOn}
+          disabled={!canHollow}
+          onchange={(e) => onhollow(e.currentTarget.checked)}
+          aria-label="Hollow the model"
+          title={canHollow ? 'Preview the model hollowed' : 'Show a single part to hollow it'}
+        />
+      </div>
+      <label class="row">
+        <span>Mode</span>
+        <select disabled={!hollowOn} title="Inner: the walls grow inwards from the surface">
+          <option>Inner</option>
+        </select>
+      </label>
+      <label class="row">
+        <span>Wall thickness</span>
+        <span class="value">
+          <input
+            type="number"
+            min={HOLLOW_WALL.min}
+            max={HOLLOW_WALL.max}
+            step="0.1"
+            value={hollowWall}
+            onchange={setHollowWall}
+          />
+          <span class="unit">mm</span>
+        </span>
+      </label>
+      {#if hollowOn}
+        {#if hollowBusy}
+          <p class="note">Hollowing…</p>
+        {:else if hollowError}
+          <p class="note error">{hollowError}</p>
+        {:else if hollowResult}
+          {#if hollowResult.cavity > 0}
+            <dl>
+              <dt>Volume</dt>
+              <dd>{ml(hollowResult.volume)} ml</dd>
+              <dt>Hollowed</dt>
+              <dd>{ml(hollowResult.volume - hollowResult.cavity)} ml</dd>
+              <dt>Saved</dt>
+              <dd>{Math.round((hollowResult.cavity / hollowResult.volume) * 100)}%</dd>
+            </dl>
+            <p class="note">Move the layer slider to see the walls.</p>
+          {:else}
+            <p class="note">The walls fill the whole model: nothing to hollow.</p>
+          {/if}
+        {/if}
+      {/if}
     </section>
 
     <section>
@@ -331,6 +415,23 @@
     stroke: currentColor;
     stroke-width: 1.4;
     stroke-linecap: round;
+  }
+
+  .row {
+    display: grid;
+    grid-template-columns: 1fr 50%;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+  }
+
+  .row select {
+    width: 100%;
+  }
+
+  .error {
+    color: var(--danger);
+    overflow-wrap: anywhere;
   }
 
   .note {

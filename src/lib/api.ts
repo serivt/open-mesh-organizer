@@ -103,6 +103,9 @@ const PROTOCOL_BASE = isWindows ? 'http://omo.localhost/' : 'omo://localhost/';
 
 export const thumbUrl = (hash: string) => `${PROTOCOL_BASE}thumb/${hash}`;
 export const meshUrl = (id: number) => `${PROTOCOL_BASE}mesh/${id}`;
+/** Inner wall of the model hollowed with `wall` mm walls at `scale`; volumes in headers. */
+export const hollowUrl = (id: number, wall: number, scale: number[]) =>
+  `${PROTOCOL_BASE}hollow/${id}/${wall}/${scale.join('/')}`;
 export const imageUrl = (name: string) => `${PROTOCOL_BASE}image/${name}`;
 
 /** Copies text; falls back to the legacy API where the async one is unavailable. */

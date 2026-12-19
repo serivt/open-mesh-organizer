@@ -5,14 +5,17 @@ export interface ViewerSettings {
   layerHeight: number;
   /** Width of the side panel, in px. */
   panelWidth: number;
+  /** Wall thickness of the hollowing preview, in mm. */
+  hollowWall: number;
 }
 
 const KEY = 'omo.viewer';
 
 export const LAYER_HEIGHT = { min: 0.01, max: 1 };
 export const PANEL_WIDTH = { min: 200, max: 480, default: 240 };
+export const HOLLOW_WALL = { min: 0.5, max: 10 };
 
-const DEFAULTS: ViewerSettings = { layerHeight: 0.05, panelWidth: PANEL_WIDTH.default };
+const DEFAULTS: ViewerSettings = { layerHeight: 0.05, panelWidth: PANEL_WIDTH.default, hollowWall: 2 };
 
 export function loadViewerSettings(): ViewerSettings {
   try {
@@ -20,6 +23,7 @@ export function loadViewerSettings(): ViewerSettings {
     return {
       layerHeight: within(saved?.layerHeight, LAYER_HEIGHT) ?? DEFAULTS.layerHeight,
       panelWidth: within(saved?.panelWidth, PANEL_WIDTH) ?? DEFAULTS.panelWidth,
+      hollowWall: within(saved?.hollowWall, HOLLOW_WALL) ?? DEFAULTS.hollowWall,
     };
   } catch {
     return { ...DEFAULTS };

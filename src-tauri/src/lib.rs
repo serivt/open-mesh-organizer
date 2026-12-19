@@ -476,8 +476,9 @@ fn rescan(state: State<AppState>) {
 }
 
 /// Serves binary data over `omo://localhost/...` (`http://omo.localhost/...` on Windows):
-/// `thumb/{hash}` for thumbnails, `image/{name}` for group guide images and
-/// `mesh/{file id}` for the viewer.
+/// `thumb/{hash}` for thumbnails, `image/{name}` for group guide images,
+/// `mesh/{file id}` for the viewer and `hollow/{file id}/{wall}/{sx}/{sy}/{sz}` for
+/// the hollowing preview.
 fn serve(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     let response = if let Some(hash) = path.strip_prefix("/thumb/") {
@@ -500,6 +501,8 @@ fn serve(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
         }
     } else if let Some(id) = path.strip_prefix("/mesh/") {
         mesh(&state, id)
+    } else if let Some(params) = path.strip_prefix("/hollow/") {
+        hollow(&state, params)
     } else {
         status(StatusCode::NOT_FOUND, "")
     };
@@ -536,6 +539,53 @@ fn mesh(state: &AppState, id: &str) -> tauri::http::Result<Response<Vec<u8>>> {
             .header(header::CONTENT_LENGTH, body.len())
             .header(header::CACHE_CONTROL, "no-store")
             .body(body),
+        Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
+    }
+}
+
+/// The inner wall of a model hollowed with `wall` mm walls once scaled by `sx`,
+/// `sy`, `sz`, in the file's coordinates. Volumes go in headers, in mm³.
+fn hollow(state: &AppState, params: &str) -> tauri::http::Result<Response<Vec<u8>>> {
+    let parts: Vec<&str> = params.split('/').collect();
+    let numbers: Option<Vec<f32>> = parts
+        .get(1..)
+        .map(|p| p.iter().filter_map(|n| n.parse().ok()).collect());
+    let (Ok(id), Some([wall, sx, sy, sz])) = (parts[0].parse::<i64>(), numbers.as_deref()) else {
+        return status(StatusCode::NOT_FOUND, "");
+    };
+    if !(0.1..=50.0).contains(wall) || [sx, sy, sz].iter().any(|s| !(0.01..=10.0).contains(*s)) {
+        return status(StatusCode::BAD_REQUEST, "wall or scale out of range");
+    }
+    let location = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.file_location(id).ok().flatten());
+    let Some(location) = location else {
+        return status(StatusCode::NOT_FOUND, "model not found");
+    };
+    let hollowed = location
+        .read()
+        .map_err(|e| format!("cannot read file: {e}"))
+        .and_then(|data| {
+            wire::with_model(location.format, &data, |m| {
+                omo_core::hollow::hollow(m, *wall, [*sx, *sy, *sz])
+            })
+            .map_err(|e| e.to_string())
+        });
+    match hollowed {
+        Ok(h) => {
+            let body = wire::encode(&h.inner);
+            Response::builder()
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .header(header::CONTENT_LENGTH, body.len())
+                .header(header::CACHE_CONTROL, "no-store")
+                .header("x-volume", format!("{:.1}", h.volume))
+                .header("x-cavity", format!("{:.1}", h.cavity))
+                // Lets the page read the volumes across origins.
+                .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "x-volume, x-cavity")
+                .body(body)
+        }
         Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
     }
 }

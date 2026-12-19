@@ -3,6 +3,7 @@
 pub mod archive;
 pub mod db;
 pub mod files;
+pub mod hollow;
 pub mod images;
 pub mod mesh;
 pub mod render;

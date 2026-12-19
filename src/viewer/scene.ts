@@ -32,6 +32,8 @@ export class ModelScene {
   private cut: number | null = null;
   /** Section at the cut, drawn where the stencil says the cut plane is inside the model. */
   private cap: THREE.Mesh;
+  /** Inner wall of the hollowing preview, inside the model. */
+  private hollow: THREE.Mesh | null = null;
   /** Called with the height of the model above the bed whenever it is placed. */
   onHeight: ((height: number) => void) | null = null;
 
@@ -167,6 +169,24 @@ export class ModelScene {
     this.requestRender();
   }
 
+  /**
+   * Hollowing preview: draws the inner wall inside the model, in the file's
+   * coordinates like the model; null removes it. The layer preview shows the walls.
+   */
+  setHollow(data: MeshData | null) {
+    if (this.hollow) {
+      this.model?.remove(this.hollow);
+      disposeMesh(this.hollow);
+      this.hollow = null;
+    }
+    if (data && data.triangles > 0 && this.model) {
+      this.hollow = meshOf(data, 0xd9a066, this.clip);
+      for (const pass of this.hollow.children) pass.visible = this.cap.visible;
+      this.model.add(this.hollow);
+    }
+    this.requestRender();
+  }
+
   setSupportsVisible(visible: boolean) {
     this.showSupports = visible;
     for (const mesh of this.supports) mesh.visible = visible;
@@ -201,13 +221,9 @@ export class ModelScene {
   private clearModel() {
     if (this.model) {
       this.scene.remove(this.model);
-      for (const child of this.model.children as THREE.Mesh[]) {
-        child.geometry.dispose();
-        (child.material as THREE.Material).dispose();
-        // The section pass shares the geometry.
-        for (const pass of child.children as THREE.Mesh[]) (pass.material as THREE.Material).dispose();
-      }
+      for (const child of this.model.children as THREE.Mesh[]) disposeMesh(child);
       this.model = null;
+      this.hollow = null;
       this.supports = [];
     }
     if (this.bed) {
@@ -236,6 +252,13 @@ export class ModelScene {
       this.renderer.render(this.scene, this.camera);
     });
   }
+}
+
+function disposeMesh(mesh: THREE.Mesh) {
+  mesh.geometry.dispose();
+  (mesh.material as THREE.Material).dispose();
+  // The section pass shares the geometry.
+  for (const pass of mesh.children as THREE.Mesh[]) (pass.material as THREE.Material).dispose();
 }
 
 /** Clip plane constant that keeps everything. */

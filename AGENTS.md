@@ -45,6 +45,10 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     layouts per version in `mesh/blend.rs`, test files in `tests/data/blend`).
     Everything is reduced to triangles in millimetres.
   - `mesh/wire.rs` binary format the viewer receives (32-byte header + f32 positions).
+  - `hollow.rs` hollowing preview ("inner" mode): band-limited distances on a voxel
+    grid, outside found by flooding from the border (winding-independent), inner wall
+    traced with marching tetrahedra. Served as `hollow/{id}/{wall}/{sx}/{sy}/{sz}`;
+    view only, never written to a file.
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` guide images of groups (`group_images`) and models (`file_images`):
@@ -65,8 +69,9 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     never slows down startup. The layer preview (`LayerSlider.svelte`, on the scene)
     only clips the model at a height and fills the section through stencil parity,
     which does not depend on winding; it is not slicing. `ViewerPanel.svelte` holds the
-    scale preview (`ModelScene.setScale`, view only: the file is never changed), the
-    layer and the viewer settings (`src/lib/viewerSettings.ts`).
+    scale and hollowing previews (`ModelScene.setScale`, `setHollow`; view only: the
+    file is never changed), the layer and the viewer settings
+    (`src/lib/viewerSettings.ts`).
 
 ## Design rules worth knowing
 
@@ -77,7 +82,7 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
 - Only the indexer thread writes during indexing; commands use a separate connection
   (WAL mode).
 - Binary data never goes through JSON: thumbnails (`thumb/{hash}`), meshes
-  (`mesh/{file id}`) and guide images (`image/{name}`) are served by the
+  (`mesh/{file id}`, `hollow/...`) and guide images (`image/{name}`) are served by the
   `omo://localhost/...` protocol (`http://omo.localhost/...` on Windows).
 - Files are read with `fs::read`, not mmap: a file truncated while mapped would crash
   the app with SIGBUS. Binary STL is rendered straight from the read buffer.

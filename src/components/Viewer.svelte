@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { groupParts, imageUrl, meshUrl, thumbUrl } from '../lib/api';
+  import { groupParts, hollowUrl, imageUrl, meshUrl, thumbUrl } from '../lib/api';
   import { displayName } from '../lib/format';
   import { groupColor, partColor } from '../lib/groups';
   import type { GroupInfo, ModelSummary, Tag } from '../lib/types';
@@ -8,7 +8,7 @@
   import LayerSlider from './LayerSlider.svelte';
   import TagChips from './TagChips.svelte';
   import ViewerPanel from './ViewerPanel.svelte';
-  import { loadMesh, type MeshData } from '../viewer/meshData';
+  import { decode, loadMesh, type MeshData } from '../viewer/meshData';
   import { ModelScene } from '../viewer/scene';
 
   interface Props {
@@ -58,6 +58,13 @@
   let scale = $state.raw([1, 1, 1]);
   /** Scaling one axis scales the others alike. */
   let uniform = $state(true);
+  /** Hollowing preview of the model on screen; the file is never changed. */
+  let hollowOn = $state(false);
+  let hollowBusy = $state(false);
+  let hollowError = $state<string | null>(null);
+  /** Volumes of the last hollowing, in mm³. */
+  let hollowResult = $state.raw<{ volume: number; cavity: number } | null>(null);
+  const hollowWall = $derived(settings.hollowWall);
 
   const group = $derived(current.group);
   const grouped = $derived(group !== null && parts.length > 1);
@@ -112,6 +119,38 @@
 
   $effect(() => saveViewerSettings(settings));
 
+  // Hollowing runs in Rust on the file, at the scale on screen, so walls are as printed.
+  $effect(() => {
+    const ready = hollowOn && !together && !loading && !error;
+    const id = current.id;
+    const wall = hollowWall;
+    const factors = scale;
+    hollowResult = null;
+    hollowError = null;
+    if (!ready) {
+      untrack(() => scene)?.setHollow(null);
+      hollowBusy = false;
+      return;
+    }
+    const abort = new AbortController();
+    hollowBusy = true;
+    fetch(hollowUrl(id, wall, factors), { signal: abort.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+        const volume = Number(res.headers.get('x-volume'));
+        const cavity = Number(res.headers.get('x-cavity'));
+        scene?.setHollow(decode(await res.arrayBuffer()));
+        hollowResult = { volume, cavity };
+      })
+      .catch((e) => {
+        if (!abort.signal.aborted) hollowError = e instanceof Error ? e.message : String(e);
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) hollowBusy = false;
+      });
+    return () => abort.abort();
+  });
+
   $effect(() => {
     const id = model.group?.id;
     reload;
@@ -139,9 +178,10 @@
     error = null;
     progress = null;
     meshes = [];
-    // Each model starts whole and at its own size.
+    // Each model starts whole, solid and at its own size.
     layer = null;
     scale = [1, 1, 1];
+    hollowOn = false;
     const loaded = list.map(() => 0);
     const totals: (number | null)[] = list.map(() => null);
     const report = () => {
@@ -314,6 +354,14 @@
       onuniform={(next) => (uniform = next)}
       height={modelHeight}
       layerHeight={settings.layerHeight}
+      canHollow={!together}
+      {hollowOn}
+      {hollowWall}
+      {hollowBusy}
+      {hollowError}
+      {hollowResult}
+      onhollow={(on) => (hollowOn = on)}
+      onhollowwall={(value) => (settings = { ...settings, hollowWall: value })}
       width={settings.panelWidth}
       onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}
       {layer}
