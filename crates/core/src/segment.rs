@@ -621,11 +621,14 @@ impl Surface {
             }
         }
         let mut across: Vec<Vec<u32>> = vec![Vec::new(); tris.len()];
-        let seams = edges
+        let mut seams: Vec<[u32; 4]> = edges
             .iter()
             .filter(|(_, shared)| shared.len() == 2)
             .map(|(&(a, b), shared)| [a, b, shared[0], shared[1]])
             .collect();
+        // Hash maps iterate in a different order on every run; sorted, the same
+        // model always splits the same way.
+        seams.sort_unstable();
         for shared in edges.values() {
             for &a in shared {
                 for &b in shared {
@@ -635,6 +638,7 @@ impl Surface {
                 }
             }
         }
+        across.par_iter_mut().for_each(|a| a.sort_unstable());
         Surface {
             corners,
             around,
@@ -812,7 +816,7 @@ fn fold_parts(
         if weak.is_empty() {
             break;
         }
-        weak.sort_by(|x, y| x.0.total_cmp(&y.0));
+        weak.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
         let mut touched = vec![false; count];
         for (_, a, b) in weak {
             // Borders of parts merged in this round changed; they wait for the next.
@@ -823,7 +827,9 @@ fn fold_parts(
             let gone = if keep == a { b } else { a };
             touched[a as usize] = true;
             touched[b as usize] = true;
-            let moved = std::mem::take(&mut borders[gone as usize]);
+            let mut moved: Vec<(u32, (f32, usize))> =
+                std::mem::take(&mut borders[gone as usize]).into_iter().collect();
+            moved.sort_unstable_by_key(|&(other, _)| other);
             for (other, (sum, n)) in moved {
                 if other == keep {
                     continue;
