@@ -60,6 +60,8 @@
     onsegmentcreases: (on: boolean) => void;
     onsegmentclean: (on: boolean) => void;
     onsegment: () => void;
+    /** The part pointed at in the list, to bring out in the scene; null when none. */
+    onsegmentfocus: (part: number | null) => void;
     onunsegment: () => void;
     /** Width in px; dragging the left edge changes it. */
     width: number;
@@ -104,6 +106,7 @@
     onsegmentcreases,
     onsegmentclean,
     onsegment,
+    onsegmentfocus,
     onunsegment,
     width,
     onwidth,
@@ -470,7 +473,7 @@
           <h4 class="parts-heading">Parts ({segmentResult.parts.length})</h4>
           <ul class="cavities">
             {#each segmentResult.parts as part, i (i)}
-              <li>
+              <li class="part" onmouseenter={() => onsegmentfocus(i)} onmouseleave={() => onsegmentfocus(null)}>
                 <span class="swatch" style:background={segmentColor(i)}></span>
                 <span>Part {i + 1}</span>
                 <span class="amount">{ml(part.volume * scaleVolume)} ml</span>
@@ -750,6 +753,17 @@
     height: 10px;
     flex: none;
     border-radius: 2px;
+  }
+
+  .part {
+    margin: 0 -4px;
+    padding: 0 4px;
+    border-radius: 4px;
+    cursor: default;
+  }
+
+  .part:hover {
+    background: color-mix(in srgb, var(--text) 8%, transparent);
   }
 
   .amount {

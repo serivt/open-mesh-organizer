@@ -531,6 +531,7 @@
           clean: settings.segmentClean,
         })}
       onunsegment={() => (segmentApplied = null)}
+      onsegmentfocus={(part) => scene?.setSegmentFocus(part)}
       width={settings.panelWidth}
       onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}
       {layer}

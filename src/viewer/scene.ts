@@ -49,6 +49,8 @@ export class ModelScene {
   /** Part of each triangle of `body`, from the segmentation preview. */
   private segments: Uint16Array | null = null;
   private showSegments = false;
+  /** The part of the segmentation pointed at in the panel; the others dim. */
+  private focus: number | null = null;
   /** Called with the height of the model above the bed whenever it is placed. */
   onHeight: ((height: number) => void) | null = null;
 
@@ -233,12 +235,22 @@ export class ModelScene {
   /** The part of each triangle of the model, from the segmentation preview; null clears it. */
   setSegments(labels: Uint16Array | null) {
     this.segments = labels;
+    this.focus = null;
+    this.paintSegments();
+  }
+
+  /** Brings out one part of the segmentation by dimming the others; null shows all alike. */
+  setSegmentFocus(part: number | null) {
+    if (part === this.focus) return;
+    this.focus = part;
     this.paintSegments();
   }
 
   /** Paints each part of the segmentation in its color (`segmentColor`), or the model in its own. */
   setSegmentsVisible(visible: boolean) {
     this.showSegments = visible;
+    // The list that pointed at a part is gone with the panel.
+    this.focus = null;
     this.paintSegments();
   }
 
@@ -251,12 +263,19 @@ export class ModelScene {
     const on = this.showSegments && labels !== null && labels.length === triangles;
     if (on) {
       const palette = new Map<number, THREE.Color>();
-      const colors = new Float32Array(triangles * 9);
+      // Repainted on every hover: reuse the buffer rather than allocate one per move.
+      const current = body.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
+      const attribute =
+        current && current.count === triangles * 3
+          ? current
+          : new THREE.BufferAttribute(new Float32Array(triangles * 9), 3);
+      const colors = attribute.array as Float32Array;
       for (let t = 0; t < triangles; t++) {
         const label = labels[t];
         let color = palette.get(label);
         if (!color) {
           color = new THREE.Color(segmentColor(label));
+          if (this.focus !== null && label !== this.focus) color.lerp(DIMMED, 0.75);
           palette.set(label, color);
         }
         for (let v = 0; v < 3; v++) {
@@ -265,7 +284,8 @@ export class ModelScene {
           colors[t * 9 + v * 3 + 2] = color.b;
         }
       }
-      body.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      if (attribute === current) attribute.needsUpdate = true;
+      else body.geometry.setAttribute('color', attribute);
       material.userData.color ??= material.color.getHex();
       material.color.set(0xffffff);
     } else if (material.vertexColors) {
