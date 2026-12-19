@@ -88,8 +88,9 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     which does not depend on winding; it is not slicing. Floating actions on the scene
     (`ViewerTools.svelte`: Model, Hollow, Fill Cavity, Segment) pick what `ViewerPanel.svelte`
     shows: the scale and hollowing previews (`ModelScene.setScale`, `setHollow`,
-    `setFilled` drops a filled cavity's run of triangles; view only: the file is never
-    changed), the layer and the viewer settings
+    `setFilled` drops a filled cavity's run of triangles; segment parts are painted
+    with `setSegments`, brought out with `setSegmentHighlight` and merged in the view
+    only with `setSegmentMerges`; view only: the file is never changed), the layer and the viewer settings
     (`src/lib/viewerSettings.ts`).
 
 ## Design rules worth knowing

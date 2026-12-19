@@ -60,8 +60,14 @@
     onsegmentcreases: (on: boolean) => void;
     onsegmentclean: (on: boolean) => void;
     onsegment: () => void;
-    /** The part pointed at in the list, to bring out in the scene; null when none. */
-    onsegmentfocus: (part: number | null) => void;
+    /** The parts as merged, each named by its first part. */
+    segmentParts: { index: number; volume: number; triangles: number }[];
+    /** Some parts were merged in the list. */
+    segmentMerged: boolean;
+    /** The parts ticked or pointed at, to bring out in the scene; null when none. */
+    onsegmenthighlight: (parts: number[] | null) => void;
+    onmergeparts: (parts: number[]) => void;
+    onunmerge: () => void;
     onunsegment: () => void;
     /** Width in px; dragging the left edge changes it. */
     width: number;
@@ -106,11 +112,34 @@
     onsegmentcreases,
     onsegmentclean,
     onsegment,
-    onsegmentfocus,
+    segmentParts,
+    segmentMerged,
+    onsegmenthighlight,
+    onmergeparts,
+    onunmerge,
     onunsegment,
     width,
     onwidth,
   }: Props = $props();
+
+  /** Parts ticked in the list, and the one under the pointer. */
+  let ticked = $state<number[]>([]);
+  let pointed = $state<number | null>(null);
+  // A new or merged list starts with nothing ticked.
+  $effect(() => {
+    segmentParts;
+    ticked = [];
+    pointed = null;
+  });
+  // Ticked and pointed parts stand out in the scene; with none, all look alike.
+  $effect(() => {
+    const parts = pointed === null ? ticked : [...ticked, pointed];
+    onsegmenthighlight(parts.length > 0 ? parts : null);
+  });
+
+  function tick(part: number, on: boolean) {
+    ticked = on ? [...ticked, part] : ticked.filter((p) => p !== part);
+  }
 
   /** Volumes come at the file's size; scaling grows them by the product of the ratios. */
   const scaleVolume = $derived(scale[0] * scale[1] * scale[2]);
@@ -470,16 +499,39 @@
         {#if segmentError}
           <p class="note error">{segmentError}</p>
         {:else if segmentApplied !== null && segmentResult && !segmentBusy}
-          <h4 class="parts-heading">Parts ({segmentResult.parts.length})</h4>
+          <h4 class="parts-heading">Parts ({segmentParts.length})</h4>
           <ul class="cavities">
-            {#each segmentResult.parts as part, i (i)}
-              <li class="part" onmouseenter={() => onsegmentfocus(i)} onmouseleave={() => onsegmentfocus(null)}>
-                <span class="swatch" style:background={segmentColor(i)}></span>
-                <span>Part {i + 1}</span>
-                <span class="amount">{ml(part.volume * scaleVolume)} ml</span>
+            {#each segmentParts as part (part.index)}
+              <li
+                class="part"
+                class:off={ticked.length > 0 && !ticked.includes(part.index)}
+                onmouseenter={() => (pointed = part.index)}
+                onmouseleave={() => (pointed = null)}
+              >
+                <label class="check">
+                  <input
+                    type="checkbox"
+                    checked={ticked.includes(part.index)}
+                    onchange={(e) => tick(part.index, e.currentTarget.checked)}
+                  />
+                  <span class="swatch" style:background={segmentColor(part.index)}></span>
+                  <span>Part {part.index + 1}</span>
+                  <span class="amount">{ml(part.volume * scaleVolume)} ml</span>
+                </label>
               </li>
             {/each}
           </ul>
+          <button
+            class="primary"
+            onclick={() => onmergeparts(ticked)}
+            disabled={ticked.length < 2}
+            title="Join the ticked parts into one, in the color of the largest"
+          >
+            Merge Selection{ticked.length >= 2 ? ` (${ticked.length})` : ''}
+          </button>
+          {#if segmentMerged}
+            <button onclick={onunmerge} title="Undo the merges and show every part again">Restore parts</button>
+          {/if}
           <p class="note">
             {segmentApplied.creases
               ? 'Parts follow the folds of the surface, like a flame on a tail.'

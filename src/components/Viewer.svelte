@@ -78,6 +78,21 @@
   let segmentBusy = $state(false);
   let segmentError = $state<string | null>(null);
   let segmentResult = $state.raw<SegmentResult | null>(null);
+  /** The part each part of the segmentation was merged into in the panel (itself when not). */
+  let segmentMerges = $state.raw<number[]>([]);
+  /** The parts as merged: each named by its first (largest) part, volumes added up. */
+  const segmentParts = $derived.by(() => {
+    const parts = segmentResult?.parts ?? [];
+    const merged = new Map<number, { index: number; volume: number; triangles: number }>();
+    parts.forEach((part, i) => {
+      const into = segmentMerges[i] ?? i;
+      const entry = merged.get(into) ?? { index: into, volume: 0, triangles: 0 };
+      entry.volume += part.volume;
+      entry.triangles += part.triangles;
+      merged.set(into, entry);
+    });
+    return [...merged.values()].sort((a, b) => a.index - b.index);
+  });
   const hollowWall = $derived(settings.hollowWall);
 
   const group = $derived(current.group);
@@ -184,6 +199,7 @@
     const ready = applied !== null && !together && !loading && !error;
     const id = current.id;
     segmentResult = null;
+    segmentMerges = [];
     segmentError = null;
     untrack(() => scene)?.setSegments(null);
     if (!ready || applied === null) {
@@ -213,6 +229,11 @@
         if (!abort.signal.aborted) segmentBusy = false;
       });
     return () => abort.abort();
+  });
+
+  $effect(() => {
+    const merges = segmentMerges;
+    untrack(() => scene)?.setSegmentMerges(merges);
   });
 
   $effect(() => {
@@ -531,7 +552,19 @@
           clean: settings.segmentClean,
         })}
       onunsegment={() => (segmentApplied = null)}
-      onsegmentfocus={(part) => scene?.setSegmentFocus(part)}
+      {segmentParts}
+      segmentMerged={segmentParts.length < (segmentResult?.parts.length ?? 0)}
+      onsegmenthighlight={(parts) => scene?.setSegmentHighlight(parts)}
+      onmergeparts={(parts) => {
+        // All join the first (largest) of them, and so does whatever had joined any of them.
+        const into = Math.min(...parts);
+        const count = segmentResult?.parts.length ?? 0;
+        segmentMerges = Array.from({ length: count }, (_, i) => {
+          const now = segmentMerges[i] ?? i;
+          return parts.includes(now) ? into : now;
+        });
+      }}
+      onunmerge={() => (segmentMerges = [])}
       width={settings.panelWidth}
       onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}
       {layer}
