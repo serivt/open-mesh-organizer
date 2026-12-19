@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Layer preview in the viewer: a side slider cuts the model at any layer, with an editable layer height.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

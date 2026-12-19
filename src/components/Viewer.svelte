@@ -4,6 +4,8 @@
   import { displayName } from '../lib/format';
   import { groupColor, partColor } from '../lib/groups';
   import type { GroupInfo, ModelSummary, Tag } from '../lib/types';
+  import { loadViewerSettings, saveViewerSettings } from '../lib/viewerSettings';
+  import LayerPanel from './LayerPanel.svelte';
   import TagChips from './TagChips.svelte';
   import { loadMesh, type MeshData } from '../viewer/meshData';
   import { ModelScene } from '../viewer/scene';
@@ -26,7 +28,7 @@
   const tagsById = $derived(new Map(tags.map((t) => [t.id, t])));
 
   let canvas: HTMLCanvasElement;
-  let scene: ModelScene | null = null;
+  let scene = $state.raw<ModelScene | null>(null);
   /** The part on screen; arrows move through the rest of its group. */
   let current = $state.raw(untrack(() => model));
   /** Every part of the group on disk, by name; empty for an ungrouped model. */
@@ -46,6 +48,11 @@
   let reload = $state(0);
   /** Supports stored in ChiTuBox projects; kept while moving between parts. */
   let showSupports = $state(true);
+  let settings = $state.raw(loadViewerSettings());
+  /** Height of the model on the bed, in mm, as placed by the scene. */
+  let modelHeight = $state(0);
+  /** Layer at the top of the layer preview; null shows the whole model. */
+  let layer = $state<number | null>(null);
 
   const group = $derived(current.group);
   const grouped = $derived(group !== null && parts.length > 1);
@@ -64,16 +71,39 @@
     return [0, 1, 2].map((i) => max[i] - min[i]);
   });
   const hasSupports = $derived(meshes.some((m) => m.supports));
+  const layerCount = $derived(
+    modelHeight > 0 ? Math.max(1, Math.ceil(modelHeight / settings.layerHeight - 1e-6)) : 0,
+  );
   const triangles = $derived(
     meshes.length > 0 ? meshes.reduce((n, m) => n + m.triangles, 0) : together ? null : current.triangles,
   );
 
   onMount(() => {
     scene = new ModelScene(canvas);
+    // Each new model starts whole.
+    scene.onHeight = (height) => {
+      modelHeight = height;
+      layer = null;
+    };
     return () => scene?.dispose();
   });
 
   $effect(() => scene?.setSupportsVisible(showSupports));
+
+  $effect(() => {
+    scene?.setLayer(layer === null || layer >= layerCount ? null : layer * settings.layerHeight);
+  });
+
+  function setLayer(next: number | null) {
+    layer = next === null || next >= layerCount ? null : Math.max(1, next);
+  }
+
+  /** Keeps the cut at about the same height. */
+  function setLayerHeight(value: number) {
+    if (layer !== null) layer = Math.max(1, Math.round((layer * settings.layerHeight) / value));
+    settings = { ...settings, layerHeight: value };
+    saveViewerSettings(settings);
+  }
 
   $effect(() => {
     const id = model.group?.id;
@@ -203,6 +233,12 @@
       together = !together;
     } else if ((e.key === 's' || e.key === 'S') && hasSupports) {
       showSupports = !showSupports;
+    } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && layerCount > 0) {
+      // Number fields step their own value.
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      e.preventDefault();
+      const delta = (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 10 : 1);
+      setLayer((layer ?? layerCount) + delta);
     }
   }
 
@@ -260,6 +296,15 @@
         <div class="center error">{error}</div>
       {/if}
     </div>
+
+    <LayerPanel
+      height={modelHeight}
+      layerHeight={settings.layerHeight}
+      {layer}
+      count={loading || error ? 0 : layerCount}
+      onlayer={setLayer}
+      onlayerheight={setLayerHeight}
+    />
 
     {#snippet guide(name: string, index: number, remove: (name: string) => void)}
       <div class="guide">
@@ -367,7 +412,7 @@
       </label>
     {/if}
     <span class="hint">
-      Drag to rotate · Scroll to zoom · Right-drag to pan · F to frame{parts.length > 1
+      Drag to rotate · Scroll to zoom · Right-drag to pan · F to frame · ↑/↓ layers{parts.length > 1
         ? ' · ←/→ parts · A all parts'
         : ''}{hasSupports ? ' · S supports' : ''}
     </span>

@@ -22,10 +22,18 @@ export class ModelScene {
   private frameRequest = 0;
   private height = 0;
   private radius = 1;
+  /** Layer preview: keeps what lies below the plane, in world coordinates. */
+  private clip = new THREE.Plane(new THREE.Vector3(0, 0, -1), OFF);
+  /** Section at the cut, drawn where the stencil says the cut plane is inside the model. */
+  private cap: THREE.Mesh;
+  /** Called with the height of the model above the bed whenever it is placed. */
+  onHeight: ((height: number) => void) | null = null;
 
   constructor(private canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    // The stencil fills the section of the layer preview.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, stencil: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.localClippingEnabled = true;
 
     // Must be set before the controls read it.
     this.camera.up.set(0, 0, 1);
@@ -41,6 +49,23 @@ export class ModelScene {
     key.position.set(-0.4, 0.6, 1);
     this.camera.add(key);
     this.scene.add(sky, this.camera);
+
+    this.cap = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshStandardMaterial({
+        color: 0x6fa8dc,
+        roughness: 0.8,
+        side: THREE.DoubleSide,
+        stencilWrite: true,
+        stencilRef: 1,
+        stencilFuncMask: 1,
+        stencilFunc: THREE.EqualStencilFunc,
+      }),
+    );
+    // After the model and the stencil passes that mark the section.
+    this.cap.renderOrder = 2;
+    this.cap.visible = false;
+    this.scene.add(this.cap);
 
     this.resize = new ResizeObserver(() => this.fitCanvas());
     this.resize.observe(canvas.parentElement ?? canvas);
@@ -69,9 +94,9 @@ export class ModelScene {
 
     this.model = new THREE.Group();
     for (const { data, color } of parts) {
-      this.model.add(meshOf(data, color ?? 0x8fa1bd));
+      this.model.add(meshOf(data, color ?? 0x8fa1bd, this.clip));
       if (data.supports) {
-        const supports = meshOf(data.supports, 0xc4cad4);
+        const supports = meshOf(data.supports, 0xc4cad4, this.clip);
         supports.visible = this.showSupports;
         this.supports.push(supports);
         this.model.add(supports);
@@ -92,7 +117,25 @@ export class ModelScene {
 
     this.height = size.z;
     this.radius = Math.max(box.getBoundingSphere(new THREE.Sphere()).radius, 1);
+    // Only drawn where the model is, so it just has to cover it.
+    this.cap.scale.setScalar(this.radius * 4);
+    this.setLayer(null);
+    this.onHeight?.(this.height);
     this.frame();
+  }
+
+  /**
+   * Layer preview: hides the model above `z` mm over the bed and fills the cut;
+   * null shows it whole.
+   */
+  setLayer(z: number | null) {
+    const on = z !== null && z < this.height;
+    this.clip.constant = on ? z : OFF;
+    this.cap.visible = on;
+    if (on) this.cap.position.z = z;
+    // The section passes cost a second draw of the model, so only while cutting.
+    for (const mesh of this.model?.children ?? []) for (const pass of mesh.children) pass.visible = on;
+    this.requestRender();
   }
 
   setSupportsVisible(visible: boolean) {
@@ -121,6 +164,8 @@ export class ModelScene {
     this.resize.disconnect();
     this.controls.dispose();
     this.clearModel();
+    this.cap.geometry.dispose();
+    (this.cap.material as THREE.Material).dispose();
     this.renderer.dispose();
   }
 
@@ -130,6 +175,8 @@ export class ModelScene {
       for (const child of this.model.children as THREE.Mesh[]) {
         child.geometry.dispose();
         (child.material as THREE.Material).dispose();
+        // The section pass shares the geometry.
+        for (const pass of child.children as THREE.Mesh[]) (pass.material as THREE.Material).dispose();
       }
       this.model = null;
       this.supports = [];
@@ -162,7 +209,10 @@ export class ModelScene {
   }
 }
 
-function meshOf(data: MeshData, color: string | number): THREE.Mesh {
+/** Clip plane constant that keeps everything. */
+const OFF = 1e6;
+
+function meshOf(data: MeshData, color: string | number, clip: THREE.Plane): THREE.Mesh {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
   const own = new THREE.Box3(new THREE.Vector3(...data.min), new THREE.Vector3(...data.max));
@@ -176,6 +226,37 @@ function meshOf(data: MeshData, color: string | number): THREE.Mesh {
     flatShading: true,
     // STL winding is often inconsistent.
     side: THREE.DoubleSide,
+    clippingPlanes: [clip],
   });
-  return new THREE.Mesh(geometry, material);
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.add(sectionPass(geometry, clip));
+  return mesh;
 }
+
+/**
+ * Marks the section of the layer preview in the stencil. Every face left below the
+ * cut flips the low bit where it is drawn, ignoring depth: a ray that meets the cut
+ * plane inside a closed mesh crosses what is left of its surface an odd number of
+ * times. Counting crossings, unlike front and back faces, does not depend on winding.
+ */
+function sectionPass(geometry: THREE.BufferGeometry, clip: THREE.Plane): THREE.Mesh {
+  const pass = new THREE.Mesh(
+    geometry,
+    new THREE.MeshBasicMaterial({
+      side: THREE.DoubleSide,
+      clippingPlanes: [clip],
+      colorWrite: false,
+      depthWrite: false,
+      depthTest: false,
+      stencilWrite: true,
+      stencilWriteMask: 1,
+      stencilFunc: THREE.AlwaysStencilFunc,
+      stencilFail: THREE.InvertStencilOp,
+      stencilZFail: THREE.InvertStencilOp,
+      stencilZPass: THREE.InvertStencilOp,
+    }),
+  );
+  pass.renderOrder = 1;
+  return pass;
+}
+
