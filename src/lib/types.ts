@@ -212,3 +212,13 @@ export interface ModelActions {
   /** Resolves true if the models were moved to the trash. */
   trash: (models: ModelSummary[]) => Promise<boolean>;
 }
+
+/** Volumes of a hollowing preview, in mm³. */
+export interface HollowResult {
+  /** The solid model. */
+  volume: number;
+  /** All the cavities. */
+  cavity: number;
+  /** Separate closed cavities, largest first, with their triangles in the inner wall. */
+  cavities: { volume: number; triangles: number }[];
+}

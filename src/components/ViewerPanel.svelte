@@ -3,6 +3,8 @@
   // model's scale and layer, or its hollowing. The layer slider itself sits on the
   // scene. Scaling and hollowing only change the view: the file is never touched.
   import { HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH } from '../lib/viewerSettings';
+  import type { HollowResult } from '../lib/types';
+  import { cavityColor } from '../viewer/scene';
   import type { Tool } from './ViewerTools.svelte';
 
   interface Props {
@@ -30,8 +32,10 @@
     hollowApplied: number | null;
     hollowBusy: boolean;
     hollowError: string | null;
-    /** Volumes of the last hollowing, in mm³. */
-    hollowResult: { volume: number; cavity: number } | null;
+    hollowResult: HollowResult | null;
+    /** The model see-through with its cavities in color. */
+    showCavities: boolean;
+    oncavities: (show: boolean) => void;
     onhollowwall: (value: number) => void;
     onapply: () => void;
     onremove: () => void;
@@ -58,6 +62,8 @@
     hollowBusy,
     hollowError,
     hollowResult,
+    showCavities,
+    oncavities,
     onhollowwall,
     onapply,
     onremove,
@@ -301,6 +307,29 @@
               <dd>{Math.round((hollowResult.cavity / hollowResult.volume) * 100)}%</dd>
             </dl>
             <p class="note">Move the layer slider to see the walls.</p>
+
+          <div class="heading cavities-heading">
+            <h4>Cavities ({hollowResult.cavities.length})</h4>
+            <button
+              class="toggle"
+              class:on={showCavities}
+              onclick={() => oncavities(!showCavities)}
+              aria-pressed={showCavities}
+              title="See through the model to the cavities"
+            >
+              {showCavities ? 'Hide' : 'Show'}
+            </button>
+          </div>
+          <ul class="cavities">
+            {#each hollowResult.cavities as cavity, i (i)}
+              <li>
+                <span class="swatch" style:background={cavityColor(i)}></span>
+                <span>Cavity {i + 1}</span>
+                <span class="amount">{ml(cavity.volume)} ml</span>
+              </li>
+            {/each}
+          </ul>
+          <p class="note">Each closed cavity traps liquid resin: it needs a drain hole to empty it.</p>
           {:else}
             <p class="note">The walls fill the whole model: nothing to hollow.</p>
           {/if}
@@ -439,6 +468,49 @@
     border-color: var(--accent);
     color: var(--accent);
     font-weight: 600;
+  }
+
+  .cavities-heading {
+    margin-top: 6px;
+  }
+
+  .toggle {
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .toggle.on {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .cavities {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    max-height: 180px;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+  }
+
+  .cavities li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .swatch {
+    width: 10px;
+    height: 10px;
+    flex: none;
+    border-radius: 2px;
+  }
+
+  .amount {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
   }
 
   .primary:disabled {

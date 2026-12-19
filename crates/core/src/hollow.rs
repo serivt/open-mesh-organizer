@@ -7,7 +7,8 @@
 //! border, with the voxels touching the surface as the dam, so the result does not
 //! depend on the winding of the triangles (often inconsistent in STL files) and
 //! overlapping shells merge. The wall is the surface at the chosen depth inside,
-//! traced with marching tetrahedra.
+//! traced with marching tetrahedra. The cavity may come out in several separate,
+//! closed pockets; each one traps resin and is reported on its own.
 
 use rayon::prelude::*;
 
@@ -25,11 +26,23 @@ const SLAB: usize = 4;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hollow {
     /// The inner wall, in the file's coordinates; its triangles face the cavity.
+    /// Ordered by cavity, as listed in `cavities`.
     pub inner: Mesh,
     /// Volume of the solid model, in mm³ (estimated from the grid).
     pub volume: f64,
-    /// Volume of the cavity, in mm³.
+    /// Volume of all the cavities, in mm³.
     pub cavity: f64,
+    /// Separate closed cavities, largest first.
+    pub cavities: Vec<Cavity>,
+}
+
+/// One closed pocket inside the hollowed model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cavity {
+    /// In mm³.
+    pub volume: f64,
+    /// Its triangles in `Hollow::inner`, following those of the cavities before it.
+    pub triangles: usize,
 }
 
 /// Hollows `src`, scaled per axis by `scale`, with walls `wall` mm thick. The
@@ -41,6 +54,7 @@ pub fn hollow(src: &dyn TriangleSource, wall: f32, scale: Vec3) -> Hollow {
         inner: Mesh::default(),
         volume: 0.0,
         cavity: 0.0,
+        cavities: Vec::new(),
     };
     if tris.is_empty() || wall.is_nan() || wall <= 0.0 {
         return empty;
@@ -71,8 +85,27 @@ pub fn hollow(src: &dyn TriangleSource, wall: f32, scale: Vec3) -> Hollow {
     // About half of the voxels on the surface lie inside it.
     let volume = (solid as f64 + surface as f64 / 2.0) * cells;
 
-    let mut inner = trace(&field, &grid);
-    let cavity = enclosed_volume(&inner.positions);
+    let (labels, count) = label_cavities(&field, &grid);
+    // Pockets of a few voxels are noise of the grid, not cavities.
+    let smallest = 8.0 * cells;
+    let mut pockets: Vec<(f64, Vec<f32>)> = trace(&field, &labels, count, &grid)
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .map(|p| (enclosed_volume(&p), p))
+        .filter(|(volume, _)| *volume >= smallest)
+        .collect();
+    pockets.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    let cavities: Vec<Cavity> = pockets
+        .iter()
+        .map(|(volume, p)| Cavity {
+            volume: *volume,
+            triangles: p.len() / 9,
+        })
+        .collect();
+    let mut inner = Mesh {
+        positions: pockets.into_iter().flat_map(|(_, p)| p).collect(),
+    };
     for v in inner.positions.as_chunks_mut::<3>().0 {
         for (c, s) in v.iter_mut().zip(scale) {
             *c /= s;
@@ -81,8 +114,68 @@ pub fn hollow(src: &dyn TriangleSource, wall: f32, scale: Vec3) -> Hollow {
     Hollow {
         inner,
         volume,
-        cavity,
+        cavity: cavities.iter().map(|c| c.volume).sum(),
+        cavities,
     }
+}
+
+/// No cavity at this grid point.
+const NONE: u32 = u32::MAX;
+
+/// Steps between grid points that share an edge of the tetrahedra in `TETS`: the
+/// axes, the face diagonals and the cube diagonal, both ways. Points joined this
+/// way end up on one traced surface, so they belong to one cavity.
+const LINKS: [[isize; 3]; 14] = [
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, -1, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+    [1, 1, 0],
+    [-1, -1, 0],
+    [1, 0, 1],
+    [-1, 0, -1],
+    [0, 1, 1],
+    [0, -1, -1],
+    [1, 1, 1],
+    [-1, -1, -1],
+];
+
+/// Numbers the separate cavities: grid points where `field` is positive, joined
+/// through `LINKS`. Returns the cavity of each point (or `NONE`) and how many there are.
+fn label_cavities(field: &[f32], grid: &Grid) -> (Vec<u32>, usize) {
+    let [nx, ny, nz] = grid.n;
+    let mut labels = vec![NONE; field.len()];
+    let mut count = 0u32;
+    let mut stack = Vec::new();
+    for start in 0..field.len() {
+        if field[start] <= 0.0 || labels[start] != NONE {
+            continue;
+        }
+        labels[start] = count;
+        stack.push(start);
+        while let Some(i) = stack.pop() {
+            let at = [
+                (i % nx) as isize,
+                ((i / nx) % ny) as isize,
+                (i / (nx * ny)) as isize,
+            ];
+            for step in LINKS {
+                let [x, y, z] = [0, 1, 2].map(|a| at[a] + step[a]);
+                if x < 0 || y < 0 || z < 0 || x >= nx as isize || y >= ny as isize || z >= nz as isize {
+                    continue;
+                }
+                let j = grid.index(x as usize, y as usize, z as usize);
+                if field[j] > 0.0 && labels[j] == NONE {
+                    labels[j] = count;
+                    stack.push(j);
+                }
+            }
+        }
+        count += 1;
+    }
+    (labels, count as usize)
 }
 
 /// Voxels closer to the surface than this form the dam the outside flood cannot
@@ -262,31 +355,42 @@ const TETS: [[usize; 4]; 6] = [
     [0, 5, 1, 7],
 ];
 
-/// Traces where `field` crosses zero, facing the positive side.
-fn trace(field: &[f32], grid: &Grid) -> Mesh {
+/// Traces where `field` crosses zero, facing the positive side: the triangle soup
+/// of each of the `count` cavities in `labels`.
+fn trace(field: &[f32], labels: &[u32], count: usize, grid: &Grid) -> Vec<Vec<f32>> {
     let [nx, ny, nz] = grid.n;
-    let layers: Vec<Vec<f32>> = (0..nz - 1)
+    let layers: Vec<Vec<Vec<f32>>> = (0..nz - 1)
         .into_par_iter()
         .map(|z| {
-            let mut out = Vec::new();
+            let mut out = vec![Vec::new(); count];
             for y in 0..ny - 1 {
                 for x in 0..nx - 1 {
-                    let values = CORNERS.map(|[dx, dy, dz]| field[grid.index(x + dx, y + dy, z + dz)]);
+                    let corners = CORNERS.map(|[dx, dy, dz]| grid.index(x + dx, y + dy, z + dz));
+                    let values = corners.map(|i| field[i]);
                     if values.iter().all(|&v| v > 0.0) || values.iter().all(|&v| v <= 0.0) {
                         continue;
                     }
                     let points = CORNERS.map(|[dx, dy, dz]| grid.point(x + dx, y + dy, z + dz));
                     for tet in TETS {
-                        tetrahedron(tet.map(|c| (points[c], values[c])), &mut out);
+                        // Positive corners of a tetrahedron are linked, so any of them names its cavity.
+                        let Some(&c) = tet.iter().find(|&&c| values[c] > 0.0) else {
+                            continue;
+                        };
+                        let cavity = labels[corners[c]] as usize;
+                        tetrahedron(tet.map(|c| (points[c], values[c])), &mut out[cavity]);
                     }
                 }
             }
             out
         })
         .collect();
-    Mesh {
-        positions: layers.concat(),
+    let mut cavities = vec![Vec::new(); count];
+    for layer in layers {
+        for (all, part) in cavities.iter_mut().zip(layer) {
+            all.extend(part);
+        }
     }
+    cavities
 }
 
 fn tetrahedron(corners: [(Vec3, f32); 4], out: &mut Vec<f32>) {
@@ -502,6 +606,36 @@ mod tests {
             "{min:?} {max:?}"
         );
         assert!((min[0] - 2.0).abs() < 0.4, "{min:?}");
+    }
+
+    #[test]
+    fn separate_pockets_are_separate_cavities() {
+        let mut two = cube([0.0; 3], [20.0; 3]);
+        two.positions
+            .extend(cube([30.0, 0.0, 0.0], [40.0, 10.0, 10.0]).positions);
+        let h = hollow(&two, 2.0, [1.0; 3]);
+        assert_eq!(h.cavities.len(), 2);
+        // Largest first: 16³ then 6³.
+        assert!(
+            (h.cavities[0].volume - 4096.0).abs() / 4096.0 < 0.08,
+            "{:?}",
+            h.cavities
+        );
+        assert!(
+            (h.cavities[1].volume - 216.0).abs() / 216.0 < 0.2,
+            "{:?}",
+            h.cavities
+        );
+        let triangles: usize = h.cavities.iter().map(|c| c.triangles).sum();
+        assert_eq!(triangles * 9, h.inner.positions.len());
+        assert!((h.cavity - h.cavities[0].volume - h.cavities[1].volume).abs() < 1e-6);
+    }
+
+    #[test]
+    fn one_box_is_one_cavity() {
+        let h = hollow(&cube([0.0; 3], [20.0; 3]), 2.0, [1.0; 3]);
+        assert_eq!(h.cavities.len(), 1);
+        assert_eq!(h.cavities[0].triangles * 9, h.inner.positions.len());
     }
 
     #[test]

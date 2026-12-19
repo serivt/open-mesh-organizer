@@ -3,7 +3,7 @@
   import { groupParts, hollowUrl, imageUrl, meshUrl, thumbUrl } from '../lib/api';
   import { displayName } from '../lib/format';
   import { groupColor, partColor } from '../lib/groups';
-  import type { GroupInfo, ModelSummary, Tag } from '../lib/types';
+  import type { GroupInfo, HollowResult, ModelSummary, Tag } from '../lib/types';
   import { loadViewerSettings, saveViewerSettings } from '../lib/viewerSettings';
   import LayerSlider from './LayerSlider.svelte';
   import TagChips from './TagChips.svelte';
@@ -66,7 +66,9 @@
   let hollowBusy = $state(false);
   let hollowError = $state<string | null>(null);
   /** Volumes of the last hollowing, in mm³. */
-  let hollowResult = $state.raw<{ volume: number; cavity: number } | null>(null);
+  let hollowResult = $state.raw<HollowResult | null>(null);
+  /** The model see-through with its cavities in color. */
+  let showCavities = $state(false);
   const hollowWall = $derived(settings.hollowWall);
 
   const group = $derived(current.group);
@@ -162,6 +164,12 @@
 
   $effect(() => saveViewerSettings(settings));
 
+  $effect(() => {
+    // Only while there are cavities to show.
+    const on = showCavities && (hollowResult?.cavities.length ?? 0) > 0;
+    untrack(() => scene)?.setCavitiesVisible(on);
+  });
+
   // Hollowing runs in Rust on the file, at the scale on screen, so walls are as printed.
   $effect(() => {
     const wall = hollowApplied;
@@ -182,8 +190,19 @@
         if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
         const volume = Number(res.headers.get('x-volume'));
         const cavity = Number(res.headers.get('x-cavity'));
-        scene?.setHollow(decode(await res.arrayBuffer()));
-        hollowResult = { volume, cavity };
+        // `volume:triangles` per cavity, largest first.
+        const cavities = (res.headers.get('x-cavities') ?? '')
+          .split(',')
+          .filter(Boolean)
+          .map((c) => {
+            const [v, t] = c.split(':').map(Number);
+            return { volume: v, triangles: t };
+          });
+        scene?.setHollow(
+          decode(await res.arrayBuffer()),
+          cavities.map((c) => c.triangles),
+        );
+        hollowResult = { volume, cavity, cavities };
         if (sweepNext && cavity > 0) sweep();
         sweepNext = false;
       })
@@ -230,6 +249,7 @@
     layer = null;
     scale = [1, 1, 1];
     hollowApplied = null;
+    showCavities = false;
     const loaded = list.map(() => 0);
     const totals: (number | null)[] = list.map(() => null);
     const report = () => {
@@ -410,12 +430,17 @@
       {hollowBusy}
       {hollowError}
       {hollowResult}
+      {showCavities}
+      oncavities={(on) => (showCavities = on)}
       onhollowwall={(value) => (settings = { ...settings, hollowWall: value })}
       onapply={() => {
         sweepNext = true;
         hollowApplied = hollowWall;
       }}
-      onremove={() => (hollowApplied = null)}
+      onremove={() => {
+        hollowApplied = null;
+        showCavities = false;
+      }}
       width={settings.panelWidth}
       onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}
       {layer}

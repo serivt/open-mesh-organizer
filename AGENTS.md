@@ -47,8 +47,9 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
   - `mesh/wire.rs` binary format the viewer receives (32-byte header + f32 positions).
   - `hollow.rs` hollowing preview ("inner" mode): band-limited distances on a voxel
     grid, outside found by flooding from the border (winding-independent), inner wall
-    traced with marching tetrahedra. Served as `hollow/{id}/{wall}/{sx}/{sy}/{sz}`;
-    view only, never written to a file.
+    traced with marching tetrahedra, split into its separate closed cavities (each
+    traps resin). Served as `hollow/{id}/{wall}/{sx}/{sy}/{sz}`, volumes and cavities
+    in `x-*` headers; view only, never written to a file.
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` guide images of groups (`group_images`) and models (`file_images`):

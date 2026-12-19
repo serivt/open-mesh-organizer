@@ -544,7 +544,8 @@ fn mesh(state: &AppState, id: &str) -> tauri::http::Result<Response<Vec<u8>>> {
 }
 
 /// The inner wall of a model hollowed with `wall` mm walls once scaled by `sx`,
-/// `sy`, `sz`, in the file's coordinates. Volumes go in headers, in mm³.
+/// `sy`, `sz`, in the file's coordinates. Volumes go in headers, in mm³, with each
+/// cavity as `volume:triangles`, in the order of their triangles.
 fn hollow(state: &AppState, params: &str) -> tauri::http::Result<Response<Vec<u8>>> {
     let parts: Vec<&str> = params.split('/').collect();
     let numbers: Option<Vec<f32>> = parts
@@ -576,14 +577,23 @@ fn hollow(state: &AppState, params: &str) -> tauri::http::Result<Response<Vec<u8
     match hollowed {
         Ok(h) => {
             let body = wire::encode(&h.inner);
+            let cavities: Vec<String> = h
+                .cavities
+                .iter()
+                .map(|c| format!("{:.1}:{}", c.volume, c.triangles))
+                .collect();
             Response::builder()
                 .header(header::CONTENT_TYPE, "application/octet-stream")
                 .header(header::CONTENT_LENGTH, body.len())
                 .header(header::CACHE_CONTROL, "no-store")
                 .header("x-volume", format!("{:.1}", h.volume))
                 .header("x-cavity", format!("{:.1}", h.cavity))
+                .header("x-cavities", cavities.join(","))
                 // Lets the page read the volumes across origins.
-                .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "x-volume, x-cavity")
+                .header(
+                    header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                    "x-volume, x-cavity, x-cavities",
+                )
                 .body(body)
         }
         Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),

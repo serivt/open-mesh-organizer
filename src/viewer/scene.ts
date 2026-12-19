@@ -34,6 +34,8 @@ export class ModelScene {
   private cap: THREE.Mesh;
   /** Inner wall of the hollowing preview, inside the model. */
   private hollow: THREE.Mesh | null = null;
+  /** The model see-through, with each cavity of the hollowing in its color. */
+  private xray = false;
   /** Called with the height of the model above the bed whenever it is placed. */
   onHeight: ((height: number) => void) | null = null;
 
@@ -101,6 +103,7 @@ export class ModelScene {
     // Each model starts whole and at its own size.
     this.scale.set(1, 1, 1);
     this.cut = null;
+    this.xray = false;
 
     this.model = new THREE.Group();
     for (const { data, color } of parts) {
@@ -173,16 +176,38 @@ export class ModelScene {
    * Hollowing preview: draws the inner wall inside the model, in the file's
    * coordinates like the model; null removes it. The layer preview shows the walls.
    */
-  setHollow(data: MeshData | null) {
+  setHollow(data: MeshData | null, cavities: number[] = []) {
     if (this.hollow) {
       this.model?.remove(this.hollow);
       disposeMesh(this.hollow);
       this.hollow = null;
     }
     if (data && data.triangles > 0 && this.model) {
-      this.hollow = meshOf(data, 0xd9a066, this.clip);
+      this.hollow = meshOf(data, HOLLOW_COLOR, this.clip);
+      this.hollow.geometry.setAttribute('color', cavityColors(data.triangles, cavities));
       for (const pass of this.hollow.children) pass.visible = this.cap.visible;
       this.model.add(this.hollow);
+    }
+    this.setCavitiesVisible(this.xray);
+  }
+
+  /**
+   * Shows the cavities of the hollowing: the model turns see-through and each
+   * cavity takes its color (`cavityColor`).
+   */
+  setCavitiesVisible(visible: boolean) {
+    this.xray = visible;
+    for (const mesh of (this.model?.children ?? []) as THREE.Mesh[]) {
+      const material = mesh.material as THREE.MeshStandardMaterial;
+      if (mesh === this.hollow) {
+        material.vertexColors = visible;
+        material.color.set(visible ? 0xffffff : HOLLOW_COLOR);
+      } else {
+        material.transparent = visible;
+        material.opacity = visible ? 0.18 : 1;
+        material.depthWrite = !visible;
+      }
+      material.needsUpdate = true;
     }
     this.requestRender();
   }
@@ -252,6 +277,30 @@ export class ModelScene {
       this.renderer.render(this.scene, this.camera);
     });
   }
+}
+
+/** Inner wall of the hollowing, when its cavities are not shown. */
+const HOLLOW_COLOR = 0xd9a066;
+
+/** Color of the cavity `index` of a hollowing; the panel lists them alike. */
+export const cavityColor = (index: number) => `hsl(${Math.round((index * 137.508 + 20) % 360)}, 80%, 58%)`;
+
+/** Per-vertex colors: each cavity's run of `cavities` triangles in its color. */
+function cavityColors(triangles: number, cavities: number[]): THREE.BufferAttribute {
+  const colors = new Float32Array(triangles * 9).fill(1);
+  const color = new THREE.Color();
+  let start = 0;
+  cavities.forEach((count, i) => {
+    color.set(cavityColor(i));
+    const end = Math.min(triangles, start + count) * 3;
+    for (let v = start * 3; v < end; v++) {
+      colors[v * 3] = color.r;
+      colors[v * 3 + 1] = color.g;
+      colors[v * 3 + 2] = color.b;
+    }
+    start += count;
+  });
+  return new THREE.BufferAttribute(colors, 3);
 }
 
 function disposeMesh(mesh: THREE.Mesh) {
