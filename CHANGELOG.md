@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Layer preview in the viewer: a slider on the scene cuts the model at any layer, with an editable layer height.
 - Hollowing preview (inner mode): set the wall thickness and apply; the layer preview sweeps down and up through the walls and the panel shows the resin saved. The file is not changed.
 - Cavities of a hollowing listed with their volumes and, in the Hollow action, shown in color through a see-through model.
-- Fill Cavity action: tick cavities of a hollowing and fill them back to solid.
+- Fill Cavity action: tick cavities of a hollowing (the others dim in the viewer) and fill them back to solid.
 - Floating Model, Hollow and Fill Cavity actions over the viewer pick what the side panel shows.
 - Resizable viewer side panel with the current layer and a scale preview: size in mm or ratio in %, per axis or locked together. The file is not changed.
 

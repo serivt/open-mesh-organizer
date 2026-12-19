@@ -39,6 +39,8 @@
     /** Cavities filled back to solid, by index. */
     filled: number[];
     onfill: (indices: number[]) => void;
+    /** The cavities ticked to fill, as they change. */
+    onselect: (indices: number[]) => void;
     onunfill: () => void;
     onhollowwall: (value: number) => void;
     onapply: () => void;
@@ -70,6 +72,7 @@
     oncavities,
     filled,
     onfill,
+    onselect,
     onunfill,
     onhollowwall,
     onapply,
@@ -116,6 +119,8 @@
   $effect(() => {
     checked = openCavities.map((c) => c.index);
   });
+
+  $effect(() => onselect(checked));
 
   function toggleChecked(index: number, on: boolean) {
     checked = on ? [...checked, index] : checked.filter((i) => i !== index);
@@ -386,7 +391,7 @@
           </label>
           <ul class="cavities">
             {#each openCavities as cavity (cavity.index)}
-              <li>
+              <li class:off={!checked.includes(cavity.index)}>
                 <label class="check">
                   <input
                     type="checkbox"
@@ -589,6 +594,11 @@
 
   .check input {
     margin: 0;
+  }
+
+  /* Left out of the fill, as in the scene. */
+  .cavities li.off {
+    opacity: 0.5;
   }
 
   .check.all {

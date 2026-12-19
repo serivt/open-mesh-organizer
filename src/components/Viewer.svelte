@@ -71,6 +71,8 @@
   let showCavities = $state(true);
   /** Cavities of the hollowing filled back to solid, by index. */
   let filled = $state.raw<number[]>([]);
+  /** Cavities ticked in the Fill Cavity action. */
+  let selected = $state.raw<number[]>([]);
   const hollowWall = $derived(settings.hollowWall);
 
   const group = $derived(current.group);
@@ -169,6 +171,14 @@
   $effect(() => {
     const indices = filled;
     untrack(() => scene)?.setFilled(indices);
+  });
+
+  // While picking cavities to fill, the others are dimmed.
+  $effect(() => {
+    const indices = tool === 'fill' ? selected : null;
+    filled;
+    hollowResult;
+    untrack(() => scene)?.setSelected(indices);
   });
 
   $effect(() => {
@@ -444,6 +454,7 @@
       oncavities={(on) => (showCavities = on)}
       {filled}
       onfill={(indices) => (filled = [...filled, ...indices])}
+      onselect={(indices) => (selected = indices)}
       onunfill={() => (filled = [])}
       onhollowwall={(value) => (settings = { ...settings, hollowWall: value })}
       onapply={() => {

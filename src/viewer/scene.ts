@@ -38,6 +38,10 @@ export class ModelScene {
   private hollowData: { data: MeshData; cavities: number[] } | null = null;
   /** Cavities filled back to solid, by index. */
   private filled = new Set<number>();
+  /** Runs of triangles of the cavities on screen, in the order of the inner wall. */
+  private runs: Run[] = [];
+  /** Cavities picked to fill; the others are dimmed. Null when not picking. */
+  private selected: Set<number> | null = null;
   /** The model see-through, with each cavity of the hollowing in its color. */
   private xray = false;
   /** Called with the height of the model above the bed whenever it is placed. */
@@ -186,6 +190,15 @@ export class ModelScene {
     this.buildHollow();
   }
 
+  /** Dims the cavities left out of `indices`, while picking which to fill; null shows all alike. */
+  setSelected(indices: number[] | null) {
+    this.selected = indices ? new Set(indices) : null;
+    if (!this.hollow) return;
+    const triangles = this.runs.reduce((n, r) => n + r.triangles, 0);
+    this.hollow.geometry.setAttribute('color', cavityColors(triangles, this.runs, this.selected));
+    this.requestRender();
+  }
+
   /** Fills the cavities of the hollowing at `indices` back to solid; the rest stay hollow. */
   setFilled(indices: number[]) {
     this.filled = new Set(indices);
@@ -201,7 +214,8 @@ export class ModelScene {
     const kept = this.hollowData && this.model ? openCavities(this.hollowData, this.filled) : null;
     if (kept && kept.data.triangles > 0 && this.model) {
       this.hollow = meshOf(kept.data, HOLLOW_COLOR, this.clip);
-      this.hollow.geometry.setAttribute('color', cavityColors(kept.data.triangles, kept.runs));
+      this.runs = kept.runs;
+      this.hollow.geometry.setAttribute('color', cavityColors(kept.data.triangles, kept.runs, this.selected));
       for (const pass of this.hollow.children) pass.visible = this.cap.visible;
       this.model.add(this.hollow);
     }
@@ -337,13 +351,20 @@ function openCavities(
   return { data: { ...data, triangles: total, positions }, runs };
 }
 
-/** Per-vertex colors: each run of triangles in the color of its cavity. */
-function cavityColors(triangles: number, runs: Run[]): THREE.BufferAttribute {
+/** What cavities left out of a selection fade towards. */
+const DIMMED = new THREE.Color(0x3a404c);
+
+/**
+ * Per-vertex colors: each run of triangles in the color of its cavity, faded when
+ * a selection leaves it out.
+ */
+function cavityColors(triangles: number, runs: Run[], selected: Set<number> | null = null): THREE.BufferAttribute {
   const colors = new Float32Array(triangles * 9).fill(1);
   const color = new THREE.Color();
   let start = 0;
   runs.forEach(({ cavity, triangles: count }) => {
     color.set(cavityColor(cavity));
+    if (selected && !selected.has(cavity)) color.lerp(DIMMED, 0.75);
     const end = Math.min(triangles, start + count) * 3;
     for (let v = start * 3; v < end; v++) {
       colors[v * 3] = color.r;
