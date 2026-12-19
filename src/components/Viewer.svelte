@@ -96,7 +96,10 @@
   onMount(() => {
     scene = new ModelScene(canvas);
     scene.onHeight = (height) => (modelHeight = height);
-    return () => scene?.dispose();
+    return () => {
+      stopSweep();
+      scene?.dispose();
+    };
   });
 
   $effect(() => scene?.setSupportsVisible(showSupports));
@@ -111,7 +114,44 @@
   });
 
   function setLayer(next: number | null) {
+    stopSweep();
     layer = next === null || next >= layerCount ? null : Math.max(1, next);
+  }
+
+  /** Time of one way of the layer sweep, in ms. */
+  const SWEEP_MS = 1200;
+  /** Animation frame of the running layer sweep, or 0. */
+  let sweepFrame = 0;
+  /** The next hollowing comes from Apply, so it gets a sweep when done. */
+  let sweepNext = false;
+
+  /**
+   * Runs the layer preview from the top layer down to the first and back up, as if
+   * the hollowing were built live. Any layer change by the user stops it.
+   */
+  function sweep() {
+    stopSweep();
+    if (layerCount < 2 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const start = performance.now();
+    const ease = (t: number) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+    const frame = (now: number) => {
+      const t = (now - start) / SWEEP_MS;
+      if (t >= 2) {
+        sweepFrame = 0;
+        layer = null;
+        return;
+      }
+      // Down in the first half, up again in the second.
+      const depth = ease(t < 1 ? t : 2 - t);
+      layer = Math.max(1, Math.round(layerCount * (1 - depth)));
+      sweepFrame = requestAnimationFrame(frame);
+    };
+    sweepFrame = requestAnimationFrame(frame);
+  }
+
+  function stopSweep() {
+    cancelAnimationFrame(sweepFrame);
+    sweepFrame = 0;
   }
 
   /** Keeps the cut at about the same height. */
@@ -144,9 +184,13 @@
         const cavity = Number(res.headers.get('x-cavity'));
         scene?.setHollow(decode(await res.arrayBuffer()));
         hollowResult = { volume, cavity };
+        if (sweepNext && cavity > 0) sweep();
+        sweepNext = false;
       })
       .catch((e) => {
-        if (!abort.signal.aborted) hollowError = e instanceof Error ? e.message : String(e);
+        if (abort.signal.aborted) return;
+        hollowError = e instanceof Error ? e.message : String(e);
+        sweepNext = false;
       })
       .finally(() => {
         if (!abort.signal.aborted) hollowBusy = false;
@@ -182,6 +226,7 @@
     progress = null;
     meshes = [];
     // Each model starts whole, solid and at its own size.
+    stopSweep();
     layer = null;
     scale = [1, 1, 1];
     hollowApplied = null;
@@ -366,7 +411,10 @@
       {hollowError}
       {hollowResult}
       onhollowwall={(value) => (settings = { ...settings, hollowWall: value })}
-      onapply={() => (hollowApplied = hollowWall)}
+      onapply={() => {
+        sweepNext = true;
+        hollowApplied = hollowWall;
+      }}
       onremove={() => (hollowApplied = null)}
       width={settings.panelWidth}
       onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}
