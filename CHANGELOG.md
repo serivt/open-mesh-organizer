@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Layer preview in the viewer: a slider on the scene cuts the model at any layer, with an editable layer height.
-- Hollowing preview (inner mode) with a wall thickness, shown in the layer preview with the resin saved. The file is not changed.
+- Hollowing preview (inner mode): set the wall thickness and apply; the layer preview shows the walls and the panel the resin saved. The file is not changed.
+- Floating Model and Hollow actions over the viewer pick what the side panel shows.
 - Resizable viewer side panel with the current layer and a scale preview: size in mm or ratio in %, per axis or locked together. The file is not changed.
 
 ## [0.6.0] - 2026-12-11

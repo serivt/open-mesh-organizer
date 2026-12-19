@@ -1,0 +1,98 @@
+<script lang="ts" module>
+  export type Tool = 'model' | 'hollow';
+</script>
+
+<script lang="ts">
+  // Floating actions over the scene, like a slicer's toolbar. The side panel shows
+  // the settings of the one picked.
+
+  interface Props {
+    tool: Tool;
+    /** False while several parts are shown together. */
+    canHollow: boolean;
+    ontool: (tool: Tool) => void;
+  }
+
+  let { tool, canHollow, ontool }: Props = $props();
+</script>
+
+<div class="tools" role="toolbar" aria-label="Actions">
+  <button
+    class:active={tool === 'model'}
+    onclick={() => ontool('model')}
+    aria-pressed={tool === 'model'}
+    title="Size and layers of the model"
+  >
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" />
+      <path d="M4 7.5l8 4.5 8-4.5M12 12v9" />
+    </svg>
+    <span>Model</span>
+  </button>
+  <button
+    class:active={tool === 'hollow'}
+    onclick={() => ontool('hollow')}
+    disabled={!canHollow}
+    aria-pressed={tool === 'hollow'}
+    title={canHollow ? 'Hollow the model to save resin' : 'Show a single part to hollow it'}
+  >
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <ellipse cx="12" cy="6" rx="7" ry="2.5" />
+      <path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6" />
+      <ellipse cx="12" cy="6" rx="4" ry="1.2" />
+    </svg>
+    <span>Hollow</span>
+  </button>
+</div>
+
+<style>
+  .tools {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--panel) 65%, transparent);
+    border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+    backdrop-filter: blur(6px);
+  }
+
+  button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    min-width: 60px;
+    padding: 6px 8px 5px;
+    border-radius: 7px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+  }
+
+  button:hover:not(:disabled) {
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+  }
+
+  button.active {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  }
+
+  button:disabled {
+    opacity: 0.4;
+  }
+
+  svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+  }
+</style>

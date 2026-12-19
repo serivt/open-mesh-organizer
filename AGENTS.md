@@ -68,7 +68,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     and the binary mesh loader. The viewer component is imported lazily so three.js
     never slows down startup. The layer preview (`LayerSlider.svelte`, on the scene)
     only clips the model at a height and fills the section through stencil parity,
-    which does not depend on winding; it is not slicing. `ViewerPanel.svelte` holds the
+    which does not depend on winding; it is not slicing. Floating actions on the scene
+    (`ViewerTools.svelte`: Model, Hollow) pick what `ViewerPanel.svelte` shows: the
     scale and hollowing previews (`ModelScene.setScale`, `setHollow`; view only: the
     file is never changed), the layer and the viewer settings
     (`src/lib/viewerSettings.ts`).

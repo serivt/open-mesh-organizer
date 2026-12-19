@@ -8,6 +8,7 @@
   import LayerSlider from './LayerSlider.svelte';
   import TagChips from './TagChips.svelte';
   import ViewerPanel from './ViewerPanel.svelte';
+  import ViewerTools, { type Tool } from './ViewerTools.svelte';
   import { decode, loadMesh, type MeshData } from '../viewer/meshData';
   import { ModelScene } from '../viewer/scene';
 
@@ -58,8 +59,10 @@
   let scale = $state.raw([1, 1, 1]);
   /** Scaling one axis scales the others alike. */
   let uniform = $state(true);
-  /** Hollowing preview of the model on screen; the file is never changed. */
-  let hollowOn = $state(false);
+  /** Action picked on the scene; the side panel shows its settings. */
+  let tool = $state<Tool>('model');
+  /** Wall thickness of the hollowing preview applied, or null while solid; the file is never changed. */
+  let hollowApplied = $state<number | null>(null);
   let hollowBusy = $state(false);
   let hollowError = $state<string | null>(null);
   /** Volumes of the last hollowing, in mm³. */
@@ -121,13 +124,13 @@
 
   // Hollowing runs in Rust on the file, at the scale on screen, so walls are as printed.
   $effect(() => {
-    const ready = hollowOn && !together && !loading && !error;
+    const wall = hollowApplied;
+    const ready = wall !== null && !together && !loading && !error;
     const id = current.id;
-    const wall = hollowWall;
     const factors = scale;
     hollowResult = null;
     hollowError = null;
-    if (!ready) {
+    if (!ready || wall === null) {
       untrack(() => scene)?.setHollow(null);
       hollowBusy = false;
       return;
@@ -181,7 +184,7 @@
     // Each model starts whole, solid and at its own size.
     layer = null;
     scale = [1, 1, 1];
-    hollowOn = false;
+    hollowApplied = null;
     const loaded = list.map(() => 0);
     const totals: (number | null)[] = list.map(() => null);
     const report = () => {
@@ -344,6 +347,7 @@
         <div class="center error">{error}</div>
       {/if}
       <LayerSlider {layer} count={loading || error ? 0 : layerCount} onlayer={setLayer} />
+      <ViewerTools tool={together ? 'model' : tool} canHollow={!together} ontool={(next) => (tool = next)} />
     </div>
 
     <ViewerPanel
@@ -354,14 +358,16 @@
       onuniform={(next) => (uniform = next)}
       height={modelHeight}
       layerHeight={settings.layerHeight}
+      tool={together ? 'model' : tool}
       canHollow={!together}
-      {hollowOn}
       {hollowWall}
+      {hollowApplied}
       {hollowBusy}
       {hollowError}
       {hollowResult}
-      onhollow={(on) => (hollowOn = on)}
       onhollowwall={(value) => (settings = { ...settings, hollowWall: value })}
+      onapply={() => (hollowApplied = hollowWall)}
+      onremove={() => (hollowApplied = null)}
       width={settings.panelWidth}
       onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}
       {layer}

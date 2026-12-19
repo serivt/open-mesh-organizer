@@ -1,10 +1,12 @@
 <script lang="ts">
-  // Viewer side panel: scale, hollowing and layer of what is on screen, and the
-  // viewer settings. The layer slider itself sits on the scene. Scaling and
-  // hollowing only change the view: the file is never touched.
+  // Viewer side panel with the settings of the action picked on the scene: the
+  // model's scale and layer, or its hollowing. The layer slider itself sits on the
+  // scene. Scaling and hollowing only change the view: the file is never touched.
   import { HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH } from '../lib/viewerSettings';
+  import type { Tool } from './ViewerTools.svelte';
 
   interface Props {
+    tool: Tool;
     /** X, Y and Z extents in the file, in mm, or null while unknown. */
     size: number[] | null;
     /** Scale per axis, 1 being the file's size. */
@@ -22,21 +24,24 @@
     onlayerheight: (value: number) => void;
     /** False while several parts are shown together. */
     canHollow: boolean;
-    hollowOn: boolean;
-    /** Wall thickness, in mm. */
+    /** Wall thickness in the field, in mm. */
     hollowWall: number;
+    /** Wall thickness applied, in mm, or null while solid. */
+    hollowApplied: number | null;
     hollowBusy: boolean;
     hollowError: string | null;
     /** Volumes of the last hollowing, in mm³. */
     hollowResult: { volume: number; cavity: number } | null;
-    onhollow: (on: boolean) => void;
     onhollowwall: (value: number) => void;
+    onapply: () => void;
+    onremove: () => void;
     /** Width in px; dragging the left edge changes it. */
     width: number;
     onwidth: (width: number) => void;
   }
 
   let {
+    tool,
     size,
     scale,
     uniform,
@@ -48,13 +53,14 @@
     count,
     onlayerheight,
     canHollow,
-    hollowOn,
     hollowWall,
+    hollowApplied,
     hollowBusy,
     hollowError,
     hollowResult,
-    onhollow,
     onhollowwall,
+    onapply,
+    onremove,
     width,
     onwidth,
   }: Props = $props();
@@ -164,107 +170,129 @@
     title="Drag to resize the panel"
   ></div>
   <aside class="info" aria-label="Model information">
-    <section>
-      <div class="heading">
-        <h4>Scale</h4>
-        {#if scaled}
-          <button class="reset" onclick={() => onscale([1, 1, 1])} title="Back to the file's size">Reset</button>
-        {/if}
-      </div>
-      <div class="scale">
-        <span></span>
-        <span class="col">Size (mm)</span>
-        <span class="col">Ratio (%)</span>
-        <span></span>
-        {#each AXES as axis, i (axis.name)}
-          <b class="axis" style:color={axis.color}>{axis.name}</b>
-          <input
-            type="number"
-            min="0"
-            step="0.1"
-            data-kind="size"
-            value={size ? mm(size[i] * scale[i]) : ''}
-            disabled={!size}
-            onchange={(e) => setSize(i, e)}
-            aria-label="{axis.name} size in mm"
-          />
-          <input
-            type="number"
-            min={RATIO.min * 100}
-            max={RATIO.max * 100}
-            step="1"
-            data-kind="ratio"
-            value={pct(scale[i])}
-            disabled={!size}
-            onchange={(e) => setPercent(i, e)}
-            aria-label="{axis.name} ratio in percent"
-          />
-          {#if i === 0}
-            <button
-              class="link"
-              class:on={uniform}
-              onclick={toggleUniform}
-              aria-pressed={uniform}
-              title={uniform ? 'Proportions kept: every axis scales together' : 'Each axis scales on its own'}
-            >
-              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                {#if uniform}
-                  <path
-                    d="M6.5 9.5l3-3M7 4.5l1.2-1.2a2.5 2.5 0 013.5 3.5L10.5 8M9 11.5l-1.2 1.2a2.5 2.5 0 01-3.5-3.5L5.5 8"
-                  />
-                {:else}
-                  <path
-                    d="M7 4.5l1.2-1.2a2.5 2.5 0 013.5 3.5L10.5 8M9 11.5l-1.2 1.2a2.5 2.5 0 01-3.5-3.5L5.5 8M3 3l2 2M13 13l-2-2"
-                  />
-                {/if}
-              </svg>
-            </button>
+    {#if tool === 'model'}
+      <section>
+        <div class="heading">
+          <h4>Scale</h4>
+          {#if scaled}
+            <button class="reset" onclick={() => onscale([1, 1, 1])} title="Back to the file's size">Reset</button>
           {/if}
-        {/each}
-      </div>
-      <p class="note">Only the view changes; the file stays as it is.</p>
-    </section>
+        </div>
+        <div class="scale">
+          <span></span>
+          <span class="col">Size (mm)</span>
+          <span class="col">Ratio (%)</span>
+          <span></span>
+          {#each AXES as axis, i (axis.name)}
+            <b class="axis" style:color={axis.color}>{axis.name}</b>
+            <input
+              type="number"
+              min="0"
+              step="0.1"
+              data-kind="size"
+              value={size ? mm(size[i] * scale[i]) : ''}
+              disabled={!size}
+              onchange={(e) => setSize(i, e)}
+              aria-label="{axis.name} size in mm"
+            />
+            <input
+              type="number"
+              min={RATIO.min * 100}
+              max={RATIO.max * 100}
+              step="1"
+              data-kind="ratio"
+              value={pct(scale[i])}
+              disabled={!size}
+              onchange={(e) => setPercent(i, e)}
+              aria-label="{axis.name} ratio in percent"
+            />
+            {#if i === 0}
+              <button
+                class="link"
+                class:on={uniform}
+                onclick={toggleUniform}
+                aria-pressed={uniform}
+                title={uniform ? 'Proportions kept: every axis scales together' : 'Each axis scales on its own'}
+              >
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                  {#if uniform}
+                    <path
+                      d="M6.5 9.5l3-3M7 4.5l1.2-1.2a2.5 2.5 0 013.5 3.5L10.5 8M9 11.5l-1.2 1.2a2.5 2.5 0 01-3.5-3.5L5.5 8"
+                    />
+                  {:else}
+                    <path
+                      d="M7 4.5l1.2-1.2a2.5 2.5 0 013.5 3.5L10.5 8M9 11.5l-1.2 1.2a2.5 2.5 0 01-3.5-3.5L5.5 8M3 3l2 2M13 13l-2-2"
+                    />
+                  {/if}
+                </svg>
+              </button>
+            {/if}
+          {/each}
+        </div>
+        <p class="note">Only the view changes; the file stays as it is.</p>
+      </section>
 
-    <section>
-      <div class="heading">
+      <section>
+        <h4>Layers</h4>
+        <dl>
+          <dt>Height</dt>
+          <dd>{count > 0 ? `${mm(z)} mm` : '–'}</dd>
+          <dt>Layer</dt>
+          <dd>{count > 0 ? `${(layer ?? count).toLocaleString()} / ${count.toLocaleString()}` : '–'}</dd>
+        </dl>
+        <label class="field" title="Layer height of the preview, as set in the slicer">
+          <span>Layer height</span>
+          <span class="value">
+            <input
+              type="number"
+              min={LAYER_HEIGHT.min}
+              max={LAYER_HEIGHT.max}
+              step="0.01"
+              value={layerHeight}
+              onchange={setLayerHeight}
+            />
+            <span class="unit">mm</span>
+          </span>
+        </label>
+      </section>
+    {:else}
+      <section>
         <h4>Hollow</h4>
-        <input
-          type="checkbox"
-          checked={hollowOn}
-          disabled={!canHollow}
-          onchange={(e) => onhollow(e.currentTarget.checked)}
-          aria-label="Hollow the model"
-          title={canHollow ? 'Preview the model hollowed' : 'Show a single part to hollow it'}
-        />
-      </div>
-      <label class="row">
-        <span>Mode</span>
-        <select disabled={!hollowOn} title="Inner: the walls grow inwards from the surface">
-          <option>Inner</option>
-        </select>
-      </label>
-      <label class="row">
-        <span>Wall thickness</span>
-        <span class="value">
-          <input
-            type="number"
-            min={HOLLOW_WALL.min}
-            max={HOLLOW_WALL.max}
-            step="0.1"
-            value={hollowWall}
-            onchange={setHollowWall}
-          />
-          <span class="unit">mm</span>
-        </span>
-      </label>
-      {#if hollowOn}
-        {#if hollowBusy}
-          <p class="note">Hollowing…</p>
-        {:else if hollowError}
+        <label class="row">
+          <span>Mode</span>
+          <select title="Inner: the walls grow inwards from the surface">
+            <option>Inner</option>
+          </select>
+        </label>
+        <label class="row">
+          <span>Wall thickness</span>
+          <span class="value">
+            <input
+              type="number"
+              min={HOLLOW_WALL.min}
+              max={HOLLOW_WALL.max}
+              step="0.1"
+              value={hollowWall}
+              onchange={setHollowWall}
+            />
+            <span class="unit">mm</span>
+          </span>
+        </label>
+        <button
+          class="primary"
+          onclick={onapply}
+          disabled={!canHollow || hollowBusy || hollowApplied === hollowWall}
+          title="Hollow the model with these walls"
+        >
+          {hollowBusy ? 'Hollowing…' : 'Apply'}
+        </button>
+        {#if hollowError}
           <p class="note error">{hollowError}</p>
-        {:else if hollowResult}
+        {:else if hollowApplied !== null && hollowResult && !hollowBusy}
           {#if hollowResult.cavity > 0}
             <dl>
+              <dt>Walls</dt>
+              <dd>{hollowApplied} mm</dd>
               <dt>Volume</dt>
               <dd>{ml(hollowResult.volume)} ml</dd>
               <dt>Hollowed</dt>
@@ -276,33 +304,11 @@
           {:else}
             <p class="note">The walls fill the whole model: nothing to hollow.</p>
           {/if}
+          <button onclick={onremove} title="Show the model solid again">Remove</button>
         {/if}
-      {/if}
-    </section>
-
-    <section>
-      <h4>Layers</h4>
-      <dl>
-        <dt>Height</dt>
-        <dd>{count > 0 ? `${mm(z)} mm` : '–'}</dd>
-        <dt>Layer</dt>
-        <dd>{count > 0 ? `${(layer ?? count).toLocaleString()} / ${count.toLocaleString()}` : '–'}</dd>
-      </dl>
-      <label class="field" title="Layer height of the preview, as set in the slicer">
-        <span>Layer height</span>
-        <span class="value">
-          <input
-            type="number"
-            min={LAYER_HEIGHT.min}
-            max={LAYER_HEIGHT.max}
-            step="0.01"
-            value={layerHeight}
-            onchange={setLayerHeight}
-          />
-          <span class="unit">mm</span>
-        </span>
-      </label>
-    </section>
+        <p class="note">Only the view changes; the file stays as it is.</p>
+      </section>
+    {/if}
   </aside>
 </div>
 
@@ -427,6 +433,16 @@
 
   .row select {
     width: 100%;
+  }
+
+  .primary {
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .primary:disabled {
+    opacity: 0.45;
   }
 
   .error {
