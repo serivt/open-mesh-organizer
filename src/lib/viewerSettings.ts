@@ -13,6 +13,8 @@ export interface ViewerSettings {
   segmentCreases: boolean;
   /** Segment with one border per contact between two parts. */
   segmentClean: boolean;
+  /** Radius of the brush that paints segment parts, in mm. */
+  brushSize: number;
 }
 
 const KEY = 'omo.viewer';
@@ -21,6 +23,7 @@ export const LAYER_HEIGHT = { min: 0.01, max: 1 };
 export const PANEL_WIDTH = { min: 200, max: 480, default: 240 };
 export const HOLLOW_WALL = { min: 0.5, max: 10 };
 export const SEGMENT_SENSITIVITY = { min: 0, max: 100 };
+export const BRUSH_SIZE = { min: 0.5, max: 30 };
 
 const DEFAULTS: ViewerSettings = {
   layerHeight: 0.05,
@@ -29,6 +32,7 @@ const DEFAULTS: ViewerSettings = {
   segmentSensitivity: 50,
   segmentCreases: false,
   segmentClean: false,
+  brushSize: 3,
 };
 
 export function loadViewerSettings(): ViewerSettings {
@@ -41,6 +45,7 @@ export function loadViewerSettings(): ViewerSettings {
       segmentSensitivity: within(saved?.segmentSensitivity, SEGMENT_SENSITIVITY) ?? DEFAULTS.segmentSensitivity,
       segmentCreases: saved?.segmentCreases === true,
       segmentClean: saved?.segmentClean === true,
+      brushSize: within(saved?.brushSize, BRUSH_SIZE) ?? DEFAULTS.brushSize,
     };
   } catch {
     return { ...DEFAULTS };

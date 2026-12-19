@@ -478,10 +478,11 @@ fn rescan(state: State<AppState>) {
 /// Serves binary data over `omo://localhost/...` (`http://omo.localhost/...` on Windows):
 /// `thumb/{hash}` for thumbnails, `image/{name}` for group guide images,
 /// `mesh/{file id}` for the viewer, `hollow/{file id}/{wall}/{sx}/{sy}/{sz}` for
-/// the hollowing preview and
+/// the hollowing preview,
 /// `segment/{file id}/{sensitivity}/{thickness|creases}/{loose|clean}` for the
-/// segmentation preview.
-fn serve(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
+/// segmentation preview and `segment-volumes/{file id}` (POST, labels in the body)
+/// for the volumes of parts painted by hand.
+fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     let response = if let Some(hash) = path.strip_prefix("/thumb/") {
         match state.thumbs.read(hash) {
@@ -507,6 +508,8 @@ fn serve(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
         hollow(&state, params)
     } else if let Some(params) = path.strip_prefix("/segment/") {
         segment(&state, params)
+    } else if let Some(id) = path.strip_prefix("/segment-volumes/") {
+        segment_volumes(&state, id, body)
     } else {
         status(StatusCode::NOT_FOUND, "")
     };
@@ -668,6 +671,48 @@ fn segment(state: &AppState, params: &str) -> tauri::http::Result<Response<Vec<u
     }
 }
 
+/// Volumes of the parts of a model painted by hand: the body holds one little-endian
+/// `u16` part per triangle, as `segment/...` gives them. Answers the volumes in mm³
+/// (in the file's size) as text, `v0,v1,...`, indexed by part.
+fn segment_volumes(state: &AppState, id: &str, body: &[u8]) -> tauri::http::Result<Response<Vec<u8>>> {
+    let Ok(id) = id.parse::<i64>() else {
+        return status(StatusCode::NOT_FOUND, "");
+    };
+    let labels: Vec<u16> = body
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes(*b))
+        .collect();
+    let location = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.file_location(id).ok().flatten());
+    let Some(location) = location else {
+        return status(StatusCode::NOT_FOUND, "model not found");
+    };
+    let volumes = location
+        .read()
+        .map_err(|e| format!("cannot read file: {e}"))
+        .and_then(|data| {
+            wire::with_model(location.format, &data, |m| {
+                omo_core::segment::part_volumes(m, &labels)
+            })
+            .map_err(|e| e.to_string())
+        });
+    match volumes {
+        Ok(v) => {
+            let text: Vec<String> = v.iter().map(|v| format!("{v:.1}")).collect();
+            Response::builder()
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(text.join(",").into_bytes())
+        }
+        Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
+    }
+}
+
 fn status(code: StatusCode, msg: &str) -> tauri::http::Result<Response<Vec<u8>>> {
     Response::builder()
         .status(code)
@@ -682,7 +727,8 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("omo", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             let path = request.uri().path().to_string();
-            tauri::async_runtime::spawn_blocking(move || responder.respond(serve(&app, &path)));
+            let body = request.into_body();
+            tauri::async_runtime::spawn_blocking(move || responder.respond(serve(&app, &path, &body)));
         })
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;

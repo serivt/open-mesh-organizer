@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { groupParts, hollowUrl, imageUrl, meshUrl, segmentUrl, thumbUrl } from '../lib/api';
+  import { groupParts, hollowUrl, imageUrl, meshUrl, segmentUrl, segmentVolumesUrl, thumbUrl } from '../lib/api';
   import { displayName } from '../lib/format';
   import { groupColor, partColor } from '../lib/groups';
   import type { GroupInfo, HollowResult, ModelSummary, SegmentResult, SegmentSettings, Tag } from '../lib/types';
@@ -80,11 +80,16 @@
   let segmentResult = $state.raw<SegmentResult | null>(null);
   /** The part each part of the segmentation was merged into in the panel (itself when not). */
   let segmentMerges = $state.raw<number[]>([]);
+  /** Painting the segment parts with the brush, and the part it paints. */
+  let painting = $state(false);
+  let brushPart = $state(0);
   /** The parts as merged: each named by its first (largest) part, volumes added up. */
   const segmentParts = $derived.by(() => {
     const parts = segmentResult?.parts ?? [];
     const merged = new Map<number, { index: number; volume: number; triangles: number }>();
     parts.forEach((part, i) => {
+      // Parts painted over entirely are gone, unless about to be painted.
+      if (part.triangles === 0 && i !== brushPart) return;
       const into = segmentMerges[i] ?? i;
       const entry = merged.get(into) ?? { index: into, volume: 0, triangles: 0 };
       entry.volume += part.volume;
@@ -200,6 +205,8 @@
     const id = current.id;
     segmentResult = null;
     segmentMerges = [];
+    painting = false;
+    brushPart = 0;
     segmentError = null;
     untrack(() => scene)?.setSegments(null);
     if (!ready || applied === null) {
@@ -240,6 +247,51 @@
     const on = tool === 'segment' && !together && segmentResult !== null;
     untrack(() => scene)?.setSegmentsVisible(on);
   });
+
+  // The brush paints only over a segmentation shown in the Segment action.
+  $effect(() => {
+    const on = painting && tool === 'segment' && !together && segmentResult !== null;
+    const brush = on ? { radius: settings.brushSize, part: brushPart, onstroke: strokeDone } : null;
+    untrack(() => scene)?.setBrush(brush);
+  });
+
+  /** Volumes of the painted parts are being measured again; newer strokes cancel older ones. */
+  let measuring: AbortController | null = null;
+
+  /** After a stroke: count the triangles of each part, and measure their volumes again in Rust. */
+  function strokeDone() {
+    const labels = scene?.segmentLabels;
+    const result = segmentResult;
+    if (!labels || !result) return;
+    // A million labels: count them in one pass, no spreading into Math.max.
+    let count = result.parts.length;
+    for (const l of labels) if (l >= count) count = l + 1;
+    const triangles = new Array<number>(count).fill(0);
+    for (const l of labels) triangles[l]++;
+    const parts = Array.from({ length: count }, (_, i) => ({
+      volume: result.parts[i]?.volume ?? 0,
+      triangles: triangles[i],
+    }));
+    segmentResult = { parts };
+    measuring?.abort();
+    const abort = new AbortController();
+    measuring = abort;
+    // A simple request (plain text), so the page does not ask the protocol first.
+    fetch(segmentVolumesUrl(current.id), {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: labels.slice().buffer,
+      signal: abort.signal,
+    })
+      .then((res) => (res.ok ? res.text() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((text) => {
+        const volumes = text.split(',').map(Number);
+        // A newer stroke or segmentation replaced these parts meanwhile.
+        if (segmentResult?.parts !== parts) return;
+        segmentResult = { parts: parts.map((p, i) => ({ ...p, volume: volumes[i] ?? 0 })) };
+      })
+      .catch(() => {});
+  }
 
   // While picking cavities to fill, the others are dimmed.
   $effect(() => {
@@ -565,6 +617,21 @@
         });
       }}
       onunmerge={() => (segmentMerges = [])}
+      {painting}
+      {brushPart}
+      brushSize={settings.brushSize}
+      onpainting={(on) => (painting = on)}
+      onbrushpart={(part) => {
+        if (part < 0) {
+          // A new part, after every part there is.
+          const parts = segmentResult?.parts ?? [];
+          segmentResult = { parts: [...parts, { volume: 0, triangles: 0 }] };
+          brushPart = parts.length;
+        } else {
+          brushPart = part;
+        }
+      }}
+      onbrushsize={(value) => (settings = { ...settings, brushSize: value })}
       width={settings.panelWidth}
       onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}
       {layer}

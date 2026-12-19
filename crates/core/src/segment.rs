@@ -102,15 +102,7 @@ pub fn segment(src: &dyn TriangleSource, sensitivity: f32, creases: bool, clean:
     };
     // Parts found on the surface give the inside to the nearest surface, for the volumes.
     let labels = if labels.is_empty() {
-        let mut labels = vec![NONE; outside.len()];
-        for (t, &l) in tris.iter().zip(&tri_labels) {
-            let i = nearest_point(centre(t), &grid);
-            if labels[i] == NONE {
-                labels[i] = l;
-            }
-        }
-        spread(&mut labels, &grid);
-        labels
+        inside_from_surface(&tris, &tri_labels, &grid)
     } else {
         labels
     };
@@ -168,6 +160,44 @@ pub fn segment(src: &dyn TriangleSource, sensitivity: f32, creases: bool, clean:
             .collect(),
         parts: order.iter().map(|&p| parts[p]).collect(),
     }
+}
+
+/// Each grid point takes the part of the nearest triangle (seeded at the triangles'
+/// centres, then spread), so the inside splits like the surface does.
+fn inside_from_surface(tris: &[Triangle], labels: &[u32], grid: &Grid) -> Vec<u32> {
+    let mut inside = vec![NONE; grid.len()];
+    for (t, &l) in tris.iter().zip(labels) {
+        let i = nearest_point(centre(t), grid);
+        if inside[i] == NONE {
+            inside[i] = l;
+        }
+    }
+    spread(&mut inside, grid);
+    inside
+}
+
+/// Volume in mm³ of each part when the surface is labelled by hand (`labels`, one
+/// per triangle): the inside goes to the nearest painted surface. Indexed by label.
+pub fn part_volumes(src: &dyn TriangleSource, labels: &[u16]) -> Vec<f64> {
+    let mut tris: Vec<Triangle> = Vec::with_capacity(src.triangle_count());
+    src.for_each_triangle(&mut |t| tris.push(*t));
+    let count = labels.iter().copied().max().map_or(0, |m| m as usize + 1);
+    if tris.is_empty() || labels.len() != tris.len() {
+        return vec![0.0; count];
+    }
+    let grid = Grid::around(&tris, 0.0, MAX_POINTS);
+    let dist = distances(&tris, &grid, 2.0 * grid.step);
+    let outside = flood_outside(&dist, &grid);
+    let labels: Vec<u32> = labels.iter().map(|&l| u32::from(l)).collect();
+    let inside = inside_from_surface(&tris, &labels, &grid);
+    let cells = (grid.step as f64).powi(3);
+    let mut volumes = vec![0.0; count];
+    for (l, out) in inside.iter().zip(&outside) {
+        if !out && *l != NONE {
+            volumes[*l as usize] += cells;
+        }
+    }
+    volumes
 }
 
 /// Distance in grid steps from every inside point to the nearest outside one: the
@@ -1419,6 +1449,26 @@ mod tests {
         cube(&mut m, [22.0, 0.0, 0.0], [22.6, 0.6, 0.6]);
         let s = segment(&m, 0.0, false, false);
         assert_eq!(s.parts.len(), 1, "{:?}", s.parts);
+    }
+
+    #[test]
+    fn painted_volumes_split_the_inside() {
+        // A 20 x 10 x 10 box with its left half painted 0 and right half 1, by the
+        // centre of each face triangle: each half holds about half the volume.
+        let mut m = Mesh::default();
+        cube(&mut m, [0.0; 3], [20.0, 10.0, 10.0]);
+        let labels: Vec<u16> = m
+            .positions
+            .as_chunks::<9>()
+            .0
+            .iter()
+            .map(|c| u16::from((c[0] + c[3] + c[6]) / 3.0 > 10.0))
+            .collect();
+        let v = part_volumes(&m, &labels);
+        assert_eq!(v.len(), 2);
+        let total = v[0] + v[1];
+        assert!((total - 2000.0).abs() / 2000.0 < 0.15, "{v:?}");
+        assert!(v[0] > 0.2 * total && v[1] > 0.2 * total, "{v:?}");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { MeshData } from './meshData';
+import { TriangleGrid } from './triangleGrid';
 
 /** Same viewing direction as the CPU thumbnails, so the first view matches. */
 const VIEW_DIR = new THREE.Vector3(0.62, -1, 0.72).normalize();
@@ -53,6 +54,22 @@ export class ModelScene {
   private bright: Set<number> | null = null;
   /** The part each part of the segmentation was merged into (itself when not merged). */
   private merged: number[] = [];
+  /** Paint brush over the segmentation: radius in mm, the part it paints, and a call when a stroke ends. */
+  private brush: { radius: number; part: number; onstroke: () => void } | null = null;
+  /** Circle under the pointer showing the brush. */
+  private ring: THREE.Mesh;
+  /** A left-button stroke of the brush is under way. */
+  private stroking = false;
+  private brushAt: { x: number; y: number } | null = null;
+  private brushFrame = 0;
+  /** Triangles of `body` by place, built when the brush first needs it. */
+  private triangleGrid: TriangleGrid | null = null;
+  /** One pixel of depth under the pointer, to find the surface without casting rays at every triangle. */
+  private pick = {
+    target: new THREE.WebGLRenderTarget(1, 1),
+    material: new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide }),
+    pixel: new Uint8Array(4),
+  };
   /** Called with the height of the model above the bed whenever it is placed. */
   onHeight: ((height: number) => void) | null = null;
 
@@ -94,6 +111,19 @@ export class ModelScene {
     this.cap.visible = false;
     this.scene.add(this.cap);
 
+    this.ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.92, 1, 48),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthTest: false }),
+    );
+    this.ring.renderOrder = 3;
+    this.ring.visible = false;
+    this.scene.add(this.ring);
+    this.pick.material.clippingPlanes = [this.clip];
+    canvas.addEventListener('pointermove', this.brushMove);
+    canvas.addEventListener('pointerdown', this.brushDown);
+    canvas.addEventListener('pointerup', this.brushUp);
+    canvas.addEventListener('pointerleave', this.brushLeave);
+
     this.resize = new ResizeObserver(() => this.fitCanvas());
     this.resize.observe(canvas.parentElement ?? canvas);
     this.fitCanvas();
@@ -128,6 +158,7 @@ export class ModelScene {
       const mesh = meshOf(data, color ?? 0x8fa1bd, this.clip);
       this.model.add(mesh);
       this.body = parts.length === 1 ? mesh : null;
+      this.triangleGrid = null;
       if (data.supports) {
         const supports = meshOf(data.supports, 0xc4cad4, this.clip);
         supports.visible = this.showSupports;
@@ -275,29 +306,13 @@ export class ModelScene {
     const triangles = body.geometry.getAttribute('position').count / 3;
     const on = this.showSegments && labels !== null && labels.length === triangles;
     if (on) {
-      const palette = new Map<number, THREE.Color>();
       // Repainted on every hover: reuse the buffer rather than allocate one per move.
       const current = body.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
       const attribute =
         current && current.count === triangles * 3
           ? current
           : new THREE.BufferAttribute(new Float32Array(triangles * 9), 3);
-      const colors = attribute.array as Float32Array;
-      for (let t = 0; t < triangles; t++) {
-        const label = labels[t];
-        let color = palette.get(label);
-        if (!color) {
-          const shown = this.merged[label] ?? label;
-          color = new THREE.Color(segmentColor(shown));
-          if (this.bright !== null && !this.bright.has(shown)) color.lerp(DIMMED, 0.75);
-          palette.set(label, color);
-        }
-        for (let v = 0; v < 3; v++) {
-          colors[t * 9 + v * 3] = color.r;
-          colors[t * 9 + v * 3 + 1] = color.g;
-          colors[t * 9 + v * 3 + 2] = color.b;
-        }
-      }
+      this.fillColors(attribute.array as Float32Array, labels, 0, triangles - 1);
       if (attribute === current) attribute.needsUpdate = true;
       else body.geometry.setAttribute('color', attribute);
       material.userData.color ??= material.color.getHex();
@@ -309,6 +324,53 @@ export class ModelScene {
     material.vertexColors = on;
     material.needsUpdate = true;
     this.requestRender();
+  }
+
+  /** Writes the color of triangles `first` to `last` (as merged and brought out) into `colors`. */
+  private fillColors(colors: Float32Array, labels: Uint16Array, first: number, last: number) {
+    const palette = new Map<number, THREE.Color>();
+    for (let t = first; t <= last; t++) {
+      const label = labels[t];
+      let color = palette.get(label);
+      if (!color) {
+        const shown = this.merged[label] ?? label;
+        color = new THREE.Color(segmentColor(shown));
+        if (this.bright !== null && !this.bright.has(shown)) color.lerp(DIMMED, 0.75);
+        palette.set(label, color);
+      }
+      for (let v = 0; v < 3; v++) {
+        colors[t * 9 + v * 3] = color.r;
+        colors[t * 9 + v * 3 + 1] = color.g;
+        colors[t * 9 + v * 3 + 2] = color.b;
+      }
+    }
+  }
+
+  /**
+   * Updates the colors of the painted triangles, uploading only the runs around
+   * them: the triangles under a brush can lie far apart in the file's order.
+   */
+  private recolor(changed: number[]) {
+    const attribute = this.body?.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
+    if (!attribute || !this.segments || !this.showSegments) return;
+    changed.sort((a, b) => a - b);
+    attribute.clearUpdateRanges();
+    let first = changed[0];
+    let last = first;
+    const flush = () => {
+      this.fillColors(attribute.array as Float32Array, this.segments!, first, last);
+      attribute.addUpdateRange(first * 9, (last - first + 1) * 9);
+    };
+    for (const t of changed) {
+      // Nearby runs go up together; a few untouched triangles cost less than another upload.
+      if (t - last > 64) {
+        flush();
+        first = t;
+      }
+      last = t;
+    }
+    flush();
+    attribute.needsUpdate = true;
   }
 
   /**
@@ -355,12 +417,154 @@ export class ModelScene {
 
   dispose() {
     cancelAnimationFrame(this.frameRequest);
+    cancelAnimationFrame(this.brushFrame);
     this.resize.disconnect();
     this.controls.dispose();
+    this.canvas.removeEventListener('pointermove', this.brushMove);
+    this.canvas.removeEventListener('pointerdown', this.brushDown);
+    this.canvas.removeEventListener('pointerup', this.brushUp);
+    this.canvas.removeEventListener('pointerleave', this.brushLeave);
     this.clearModel();
-    this.cap.geometry.dispose();
-    (this.cap.material as THREE.Material).dispose();
+    for (const mesh of [this.cap, this.ring]) {
+      mesh.geometry.dispose();
+      (mesh.material as THREE.Material).dispose();
+    }
+    this.pick.target.dispose();
+    this.pick.material.dispose();
     this.renderer.dispose();
+  }
+
+  /**
+   * Paint brush over the segmentation: the left button paints the triangles within
+   * `radius` mm into `part` (the right button turns the model meanwhile, the middle
+   * one pans); `onstroke` is called when a stroke ends. Null puts the pointer back.
+   */
+  setBrush(brush: { radius: number; part: number; onstroke: () => void } | null) {
+    this.brush = brush;
+    this.controls.mouseButtons = brush
+      ? { LEFT: -1 as THREE.MOUSE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
+      : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+    this.canvas.style.cursor = brush ? 'crosshair' : '';
+    if (!brush) {
+      this.stroking = false;
+      this.ring.visible = false;
+      this.requestRender();
+    } else if (this.brushAt) {
+      this.brushStep();
+    }
+  }
+
+  /** The part of each triangle as painted so far (the labels given to `setSegments`, changed in place). */
+  get segmentLabels(): Uint16Array | null {
+    return this.segments;
+  }
+
+  private brushMove = (e: PointerEvent) => {
+    if (!this.brush) return;
+    this.brushAt = { x: e.clientX, y: e.clientY };
+    // At most one look-up per frame, however fast the pointer moves.
+    if (!this.brushFrame) {
+      this.brushFrame = requestAnimationFrame(() => {
+        this.brushFrame = 0;
+        this.brushStep();
+      });
+    }
+  };
+
+  private brushDown = (e: PointerEvent) => {
+    if (!this.brush || e.button !== 0) return;
+    this.stroking = true;
+    this.brushAt = { x: e.clientX, y: e.clientY };
+    try {
+      // Keeps the stroke going when the pointer leaves the canvas.
+      this.canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Not a live pointer (e.g. synthetic); painting works without capture.
+    }
+    this.brushStep();
+  };
+
+  private brushUp = (e: PointerEvent) => {
+    if (e.button !== 0 || !this.stroking) return;
+    this.stroking = false;
+    this.brush?.onstroke();
+  };
+
+  private brushLeave = () => {
+    if (this.stroking) return;
+    this.brushAt = null;
+    this.ring.visible = false;
+    this.requestRender();
+  };
+
+  private brushStep() {
+    const brush = this.brush;
+    const at = this.brushAt;
+    const point = brush && at ? this.surfaceAt(at.x, at.y) : null;
+    if (!brush || !point) {
+      this.ring.visible = false;
+      this.requestRender();
+      return;
+    }
+    // Facing the camera, the size of the brush in mm.
+    this.ring.position.copy(point);
+    this.ring.quaternion.copy(this.camera.quaternion);
+    this.ring.scale.setScalar(brush.radius);
+    this.ring.visible = true;
+    if (this.stroking) this.paintAt(point, brush.radius, brush.part);
+    this.requestRender();
+  }
+
+  /** The point of the model under the pointer, from one pixel of depth; null over empty space. */
+  private surfaceAt(x: number, y: number): THREE.Vector3 | null {
+    if (!this.model) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    const [px, py] = [x - rect.left, y - rect.top];
+    if (px < 0 || py < 0 || px >= rect.width || py >= rect.height) return null;
+
+    const hidden = [this.cap, this.ring, this.bed].filter((o) => o?.visible) as THREE.Object3D[];
+    for (const o of hidden) o.visible = false;
+    const clear = this.renderer.getClearColor(new THREE.Color());
+    const alpha = this.renderer.getClearAlpha();
+    this.camera.setViewOffset(rect.width, rect.height, px, py, 1, 1);
+    this.scene.overrideMaterial = this.pick.material;
+    this.renderer.setRenderTarget(this.pick.target);
+    this.renderer.setClearColor(0xffffff, 1);
+    this.renderer.clear();
+    this.renderer.render(this.scene, this.camera);
+    this.renderer.readRenderTargetPixels(this.pick.target, 0, 0, 1, 1, this.pick.pixel);
+    this.renderer.setRenderTarget(null);
+    this.renderer.setClearColor(clear, alpha);
+    this.scene.overrideMaterial = null;
+    this.camera.clearViewOffset();
+    for (const o of hidden) o.visible = true;
+
+    // Unpack three's RGBA depth packing (`unpackRGBAToDepth`).
+    const [r, g, b, a] = this.pick.pixel;
+    if (r === 255 && g === 255 && b === 255 && a === 255) return null;
+    const down = 255 / 256;
+    const depth = (r / 255) * down + (g / 255) * (down / 256) + (b / 255) * (down / 65536) + (a / 255) / 16777216;
+    const ndc = new THREE.Vector3((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1, depth * 2 - 1);
+    return ndc.unproject(this.camera);
+  }
+
+  /** Paints the triangles of the model within `radius` mm of `point` into `part`. */
+  private paintAt(point: THREE.Vector3, radius: number, part: number) {
+    const body = this.body;
+    const labels = this.segments;
+    if (!body || !labels) return;
+    const positions = body.geometry.getAttribute('position').array as Float32Array;
+    this.triangleGrid ??= new TriangleGrid(positions);
+    body.updateWorldMatrix(true, false);
+    const local = body.worldToLocal(point.clone());
+    const scale = this.scale.toArray() as [number, number, number];
+    const changed: number[] = [];
+    this.triangleGrid.near(local.toArray() as [number, number, number], radius, scale, (t) => {
+      if (labels[t] === part) return;
+      labels[t] = part;
+      changed.push(t);
+    });
+    if (changed.length > 0) this.recolor(changed);
   }
 
   private clearModel() {

@@ -65,7 +65,9 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     In every mode, parts under 0.5% of the volume finally join the part they share
     most edges with, or the nearest one (`absorb_tiny`, e.g. an eye shell in a head).
     Served as `segment/{id}/{sensitivity}/{thickness|creases}/{loose|clean}` (one `u16` per triangle,
-    parts in `x-parts`); view only, never written to a file.
+    parts in `x-parts`); view only, never written to a file. Parts painted by hand
+    get their volumes from `part_volumes`, served as `segment-volumes/{id}` (POST, the
+    labels in the body as `text/plain` so the page sends no preflight).
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` guide images of groups (`group_images`) and models (`file_images`):
@@ -89,8 +91,9 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     (`ViewerTools.svelte`: Model, Hollow, Fill Cavity, Segment) pick what `ViewerPanel.svelte`
     shows: the scale and hollowing previews (`ModelScene.setScale`, `setHollow`,
     `setFilled` drops a filled cavity's run of triangles; segment parts are painted
-    with `setSegments`, brought out with `setSegmentHighlight` and merged in the view
-    only with `setSegmentMerges`; view only: the file is never changed), the layer and the viewer settings
+    with `setSegments`, brought out with `setSegmentHighlight`, merged in the view
+    only with `setSegmentMerges` and painted by hand with `setBrush` (surface found
+    from one pixel of depth, triangles from `triangleGrid.ts`); view only: the file is never changed), the layer and the viewer settings
     (`src/lib/viewerSettings.ts`).
 
 ## Design rules worth knowing

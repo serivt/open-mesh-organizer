@@ -2,7 +2,7 @@
   // Viewer side panel with the settings of the action picked on the scene: the
   // model's scale and layer, or its hollowing. The layer slider itself sits on the
   // scene. Scaling and hollowing only change the view: the file is never touched.
-  import { HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH, SEGMENT_SENSITIVITY } from '../lib/viewerSettings';
+  import { BRUSH_SIZE, HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH, SEGMENT_SENSITIVITY } from '../lib/viewerSettings';
   import type { HollowResult, SegmentResult, SegmentSettings } from '../lib/types';
   import { cavityColor, segmentColor } from '../viewer/scene';
   import type { Tool } from './ViewerTools.svelte';
@@ -68,6 +68,16 @@
     onsegmenthighlight: (parts: number[] | null) => void;
     onmergeparts: (parts: number[]) => void;
     onunmerge: () => void;
+    /** The brush paints segment parts. */
+    painting: boolean;
+    /** The part the brush paints. */
+    brushPart: number;
+    /** Brush radius, in mm. */
+    brushSize: number;
+    onpainting: (on: boolean) => void;
+    /** Picks the part to paint with; -1 for a new one. */
+    onbrushpart: (part: number) => void;
+    onbrushsize: (value: number) => void;
     onunsegment: () => void;
     /** Width in px; dragging the left edge changes it. */
     width: number;
@@ -117,6 +127,12 @@
     onsegmenthighlight,
     onmergeparts,
     onunmerge,
+    painting,
+    brushPart,
+    brushSize,
+    onpainting,
+    onbrushpart,
+    onbrushsize,
     onunsegment,
     width,
     onwidth,
@@ -136,6 +152,14 @@
     const parts = pointed === null ? ticked : [...ticked, pointed];
     onsegmenthighlight(parts.length > 0 ? parts : null);
   });
+
+  function setBrushSize(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const value = Number(input.value);
+    const clamped = Number.isFinite(value) ? Math.min(BRUSH_SIZE.max, Math.max(BRUSH_SIZE.min, value)) : brushSize;
+    input.value = String(clamped);
+    if (clamped !== brushSize) onbrushsize(clamped);
+  }
 
   function tick(part: number, on: boolean) {
     ticked = on ? [...ticked, part] : ticked.filter((p) => p !== part);
@@ -532,6 +556,58 @@
           {#if segmentMerged}
             <button onclick={onunmerge} title="Undo the merges and show every part again">Restore parts</button>
           {/if}
+
+          <div class="heading parts-heading">
+            <h4>Paint</h4>
+            <button
+              class="toggle"
+              class:on={painting}
+              onclick={() => onpainting(!painting)}
+              aria-pressed={painting}
+              title="Paint parts by hand with a brush on the model"
+            >
+              {painting ? 'Stop' : 'Paint'}
+            </button>
+          </div>
+          <label class="row">
+            <span>Paint with</span>
+            <span class="value">
+              <span class="swatch" style:background={segmentColor(brushPart)}></span>
+              <select value={brushPart} onchange={(e) => onbrushpart(Number(e.currentTarget.value))}>
+                {#each segmentParts as part (part.index)}
+                  <option value={part.index}>Part {part.index + 1}</option>
+                {/each}
+                <option value={-1}>New part</option>
+              </select>
+            </span>
+          </label>
+          <label class="row" title="Radius of the brush">
+            <span>Brush size</span>
+            <span class="value">
+              <input
+                type="number"
+                min={BRUSH_SIZE.min}
+                max={BRUSH_SIZE.max}
+                step="0.5"
+                value={brushSize}
+                onchange={setBrushSize}
+              />
+              <span class="unit">mm</span>
+            </span>
+          </label>
+          <input
+            class="slider"
+            type="range"
+            min={BRUSH_SIZE.min}
+            max={BRUSH_SIZE.max}
+            step="0.5"
+            value={brushSize}
+            oninput={setBrushSize}
+            aria-label="Brush size"
+          />
+          {#if painting}
+            <p class="note">Left-drag paints · right-drag turns the model · middle-drag pans.</p>
+          {/if}
           <p class="note">
             {segmentApplied.creases
               ? 'Parts follow the folds of the surface, like a flame on a tail.'
@@ -718,6 +794,7 @@
 
   .row select {
     width: 100%;
+    min-width: 0;
   }
 
   .primary {

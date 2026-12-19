@@ -107,6 +107,8 @@ export const meshUrl = (id: number) => `${PROTOCOL_BASE}mesh/${id}`;
 export const hollowUrl = (id: number, wall: number, scale: number[]) =>
   `${PROTOCOL_BASE}hollow/${id}/${wall}/${scale.join('/')}`;
 /** Part of each triangle of the model split with `sensitivity` (0 to 1), by thickness or at its folds; parts in a header. */
+/** POST the part of each triangle (little-endian `u16`s) to get the parts' volumes as `v0,v1,...` mm³. */
+export const segmentVolumesUrl = (id: number) => `${PROTOCOL_BASE}segment-volumes/${id}`;
 export const segmentUrl = (id: number, { sensitivity, creases, clean }: SegmentSettings) =>
   `${PROTOCOL_BASE}segment/${id}/${sensitivity}/${creases ? 'creases' : 'thickness'}/${clean ? 'clean' : 'loose'}`;
 export const imageUrl = (name: string) => `${PROTOCOL_BASE}image/${name}`;
