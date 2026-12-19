@@ -477,8 +477,9 @@ fn rescan(state: State<AppState>) {
 
 /// Serves binary data over `omo://localhost/...` (`http://omo.localhost/...` on Windows):
 /// `thumb/{hash}` for thumbnails, `image/{name}` for group guide images,
-/// `mesh/{file id}` for the viewer and `hollow/{file id}/{wall}/{sx}/{sy}/{sz}` for
-/// the hollowing preview.
+/// `mesh/{file id}` for the viewer, `hollow/{file id}/{wall}/{sx}/{sy}/{sz}` for
+/// the hollowing preview and `segment/{file id}/{sensitivity}` for the segmentation
+/// preview.
 fn serve(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     let response = if let Some(hash) = path.strip_prefix("/thumb/") {
@@ -503,6 +504,8 @@ fn serve(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
         mesh(&state, id)
     } else if let Some(params) = path.strip_prefix("/hollow/") {
         hollow(&state, params)
+    } else if let Some(params) = path.strip_prefix("/segment/") {
+        segment(&state, params)
     } else {
         status(StatusCode::NOT_FOUND, "")
     };
@@ -594,6 +597,57 @@ fn hollow(state: &AppState, params: &str) -> tauri::http::Result<Response<Vec<u8
                     header::ACCESS_CONTROL_EXPOSE_HEADERS,
                     "x-volume, x-cavity, x-cavities",
                 )
+                .body(body)
+        }
+        Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
+    }
+}
+
+/// The part of each triangle of a model, as little-endian `u16`s in the order of
+/// `mesh/{file id}`, split with `sensitivity` from 0 to 1. Each part goes in the
+/// `x-parts` header as `volume:triangles` (mm³, in the file's size), largest first.
+fn segment(state: &AppState, params: &str) -> tauri::http::Result<Response<Vec<u8>>> {
+    let Some((id, sensitivity)) = params.split_once('/') else {
+        return status(StatusCode::NOT_FOUND, "");
+    };
+    let (Ok(id), Ok(sensitivity)) = (id.parse::<i64>(), sensitivity.parse::<f32>()) else {
+        return status(StatusCode::NOT_FOUND, "");
+    };
+    if !(0.0..=1.0).contains(&sensitivity) {
+        return status(StatusCode::BAD_REQUEST, "sensitivity out of range");
+    }
+    let location = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.file_location(id).ok().flatten());
+    let Some(location) = location else {
+        return status(StatusCode::NOT_FOUND, "model not found");
+    };
+    let segments = location
+        .read()
+        .map_err(|e| format!("cannot read file: {e}"))
+        .and_then(|data| {
+            wire::with_model(location.format, &data, |m| {
+                omo_core::segment::segment(m, sensitivity)
+            })
+            .map_err(|e| e.to_string())
+        });
+    match segments {
+        Ok(s) => {
+            let body: Vec<u8> = s.labels.iter().flat_map(|l| l.to_le_bytes()).collect();
+            let parts: Vec<String> = s
+                .parts
+                .iter()
+                .map(|p| format!("{:.1}:{}", p.volume, p.triangles))
+                .collect();
+            Response::builder()
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .header(header::CONTENT_LENGTH, body.len())
+                .header(header::CACHE_CONTROL, "no-store")
+                .header("x-parts", parts.join(","))
+                // Lets the page read the parts across origins.
+                .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "x-parts")
                 .body(body)
         }
         Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),

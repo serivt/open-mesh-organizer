@@ -8,5 +8,6 @@ pub mod images;
 pub mod mesh;
 pub mod render;
 pub mod scan;
+pub mod segment;
 pub mod thumbs;
 mod voxel;

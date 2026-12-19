@@ -44,6 +44,11 @@ export class ModelScene {
   private selected: Set<number> | null = null;
   /** The model see-through, with each cavity of the hollowing in its color. */
   private xray = false;
+  /** The model's own mesh when it is a single part, to paint its segments on. */
+  private body: THREE.Mesh | null = null;
+  /** Part of each triangle of `body`, from the segmentation preview. */
+  private segments: Uint16Array | null = null;
+  private showSegments = false;
   /** Called with the height of the model above the bed whenever it is placed. */
   onHeight: ((height: number) => void) | null = null;
 
@@ -112,10 +117,13 @@ export class ModelScene {
     this.scale.set(1, 1, 1);
     this.cut = null;
     this.xray = false;
+    this.segments = null;
 
     this.model = new THREE.Group();
     for (const { data, color } of parts) {
-      this.model.add(meshOf(data, color ?? 0x8fa1bd, this.clip));
+      const mesh = meshOf(data, color ?? 0x8fa1bd, this.clip);
+      this.model.add(mesh);
+      this.body = parts.length === 1 ? mesh : null;
       if (data.supports) {
         const supports = meshOf(data.supports, 0xc4cad4, this.clip);
         supports.visible = this.showSupports;
@@ -222,6 +230,53 @@ export class ModelScene {
     this.setCavitiesVisible(this.xray);
   }
 
+  /** The part of each triangle of the model, from the segmentation preview; null clears it. */
+  setSegments(labels: Uint16Array | null) {
+    this.segments = labels;
+    this.paintSegments();
+  }
+
+  /** Paints each part of the segmentation in its color (`segmentColor`), or the model in its own. */
+  setSegmentsVisible(visible: boolean) {
+    this.showSegments = visible;
+    this.paintSegments();
+  }
+
+  private paintSegments() {
+    const body = this.body;
+    if (!body) return;
+    const material = body.material as THREE.MeshStandardMaterial;
+    const labels = this.segments;
+    const triangles = body.geometry.getAttribute('position').count / 3;
+    const on = this.showSegments && labels !== null && labels.length === triangles;
+    if (on) {
+      const palette = new Map<number, THREE.Color>();
+      const colors = new Float32Array(triangles * 9);
+      for (let t = 0; t < triangles; t++) {
+        const label = labels[t];
+        let color = palette.get(label);
+        if (!color) {
+          color = new THREE.Color(segmentColor(label));
+          palette.set(label, color);
+        }
+        for (let v = 0; v < 3; v++) {
+          colors[t * 9 + v * 3] = color.r;
+          colors[t * 9 + v * 3 + 1] = color.g;
+          colors[t * 9 + v * 3 + 2] = color.b;
+        }
+      }
+      body.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      material.userData.color ??= material.color.getHex();
+      material.color.set(0xffffff);
+    } else if (material.vertexColors) {
+      body.geometry.deleteAttribute('color');
+      material.color.set(material.userData.color ?? 0x8fa1bd);
+    }
+    material.vertexColors = on;
+    material.needsUpdate = true;
+    this.requestRender();
+  }
+
   /**
    * Shows the cavities of the hollowing: the model turns see-through and each
    * cavity takes its color (`cavityColor`).
@@ -281,6 +336,7 @@ export class ModelScene {
       this.model = null;
       this.hollow = null;
       this.hollowData = null;
+      this.body = null;
       this.supports = [];
     }
     if (this.bed) {
@@ -313,6 +369,9 @@ export class ModelScene {
 
 /** Inner wall of the hollowing, when its cavities are not shown. */
 const HOLLOW_COLOR = 0xd9a066;
+
+/** Color of the part `index` of a segmentation; the panel lists them alike. */
+export const segmentColor = (index: number) => `hsl(${Math.round((index * 137.508 + 200) % 360)}, 55%, 60%)`;
 
 /** Color of the cavity `index` of a hollowing; the panel lists them alike. */
 export const cavityColor = (index: number) => `hsl(${Math.round((index * 137.508 + 20) % 360)}, 80%, 58%)`;

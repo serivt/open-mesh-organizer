@@ -2,9 +2,9 @@
   // Viewer side panel with the settings of the action picked on the scene: the
   // model's scale and layer, or its hollowing. The layer slider itself sits on the
   // scene. Scaling and hollowing only change the view: the file is never touched.
-  import { HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH } from '../lib/viewerSettings';
-  import type { HollowResult } from '../lib/types';
-  import { cavityColor } from '../viewer/scene';
+  import { HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH, SEGMENT_SENSITIVITY } from '../lib/viewerSettings';
+  import type { HollowResult, SegmentResult } from '../lib/types';
+  import { cavityColor, segmentColor } from '../viewer/scene';
   import type { Tool } from './ViewerTools.svelte';
 
   interface Props {
@@ -45,6 +45,16 @@
     onhollowwall: (value: number) => void;
     onapply: () => void;
     onremove: () => void;
+    /** Sensitivity in the field, in %. */
+    segmentSensitivity: number;
+    /** Sensitivity applied, from 0 to 1, or null while whole. */
+    segmentApplied: number | null;
+    segmentBusy: boolean;
+    segmentError: string | null;
+    segmentResult: SegmentResult | null;
+    onsegmentsensitivity: (value: number) => void;
+    onsegment: () => void;
+    onunsegment: () => void;
     /** Width in px; dragging the left edge changes it. */
     width: number;
     onwidth: (width: number) => void;
@@ -77,9 +87,30 @@
     onhollowwall,
     onapply,
     onremove,
+    segmentSensitivity,
+    segmentApplied,
+    segmentBusy,
+    segmentError,
+    segmentResult,
+    onsegmentsensitivity,
+    onsegment,
+    onunsegment,
     width,
     onwidth,
   }: Props = $props();
+
+  /** Volumes come at the file's size; scaling grows them by the product of the ratios. */
+  const scaleVolume = $derived(scale[0] * scale[1] * scale[2]);
+
+  function setSensitivity(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const value = Number(input.value);
+    const clamped = Number.isFinite(value)
+      ? Math.round(Math.min(SEGMENT_SENSITIVITY.max, Math.max(SEGMENT_SENSITIVITY.min, value)))
+      : segmentSensitivity;
+    input.value = String(clamped);
+    if (clamped !== segmentSensitivity) onsegmentsensitivity(clamped);
+  }
 
   /** Pointer x and width when the drag began. */
   let drag = $state<{ x: number; width: number } | null>(null);
@@ -368,6 +399,60 @@
         {/if}
         <p class="note">Only the view changes; the file stays as it is.</p>
       </section>
+    {:else if tool === 'segment'}
+      <section>
+        <h4>Segment</h4>
+        <label class="row" title="How big a change of thickness makes a cut: higher gives more parts">
+          <span>Sensitivity</span>
+          <span class="value">
+            <input
+              type="number"
+              min={SEGMENT_SENSITIVITY.min}
+              max={SEGMENT_SENSITIVITY.max}
+              step="5"
+              value={segmentSensitivity}
+              onchange={setSensitivity}
+            />
+            <span class="unit">%</span>
+          </span>
+        </label>
+        <input
+          class="slider"
+          type="range"
+          min={SEGMENT_SENSITIVITY.min}
+          max={SEGMENT_SENSITIVITY.max}
+          step="1"
+          value={segmentSensitivity}
+          oninput={setSensitivity}
+          aria-label="Sensitivity"
+        />
+        <div class="ends"><span>Fewer parts</span><span>More parts</span></div>
+        <button
+          class="primary"
+          onclick={onsegment}
+          disabled={!canHollow || segmentBusy || segmentApplied === segmentSensitivity / 100}
+          title="Split the model into parts where its thickness changes"
+        >
+          {segmentBusy ? 'Segmenting…' : 'Apply'}
+        </button>
+        {#if segmentError}
+          <p class="note error">{segmentError}</p>
+        {:else if segmentApplied !== null && segmentResult && !segmentBusy}
+          <h4 class="parts-heading">Parts ({segmentResult.parts.length})</h4>
+          <ul class="cavities">
+            {#each segmentResult.parts as part, i (i)}
+              <li>
+                <span class="swatch" style:background={segmentColor(i)}></span>
+                <span>Part {i + 1}</span>
+                <span class="amount">{ml(part.volume * scaleVolume)} ml</span>
+              </li>
+            {/each}
+          </ul>
+          <p class="note">Parts follow the changes of thickness, like a limb off a body. They have no names.</p>
+          <button onclick={onunsegment} title="Show the model in one piece again">Remove</button>
+        {/if}
+        <p class="note">Only the view changes; the file stays as it is.</p>
+      </section>
     {:else}
       <section>
         <h4>Fill Cavity</h4>
@@ -551,6 +636,22 @@
     border-color: var(--accent);
     color: var(--accent);
     font-weight: 600;
+  }
+
+  .slider {
+    width: 100%;
+    margin: 0;
+  }
+
+  .ends {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .parts-heading {
+    margin-top: 6px;
   }
 
   .cavities-heading {

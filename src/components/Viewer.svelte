@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { groupParts, hollowUrl, imageUrl, meshUrl, thumbUrl } from '../lib/api';
+  import { groupParts, hollowUrl, imageUrl, meshUrl, segmentUrl, thumbUrl } from '../lib/api';
   import { displayName } from '../lib/format';
   import { groupColor, partColor } from '../lib/groups';
-  import type { GroupInfo, HollowResult, ModelSummary, Tag } from '../lib/types';
+  import type { GroupInfo, HollowResult, ModelSummary, SegmentResult, Tag } from '../lib/types';
   import { loadViewerSettings, saveViewerSettings } from '../lib/viewerSettings';
   import LayerSlider from './LayerSlider.svelte';
   import TagChips from './TagChips.svelte';
@@ -73,6 +73,11 @@
   let filled = $state.raw<number[]>([]);
   /** Cavities ticked in the Fill Cavity action. */
   let selected = $state.raw<number[]>([]);
+  /** Sensitivity of the segmentation applied, from 0 to 1, or null while whole; the file is never changed. */
+  let segmentApplied = $state<number | null>(null);
+  let segmentBusy = $state(false);
+  let segmentError = $state<string | null>(null);
+  let segmentResult = $state.raw<SegmentResult | null>(null);
   const hollowWall = $derived(settings.hollowWall);
 
   const group = $derived(current.group);
@@ -173,6 +178,48 @@
     untrack(() => scene)?.setFilled(indices);
   });
 
+  // Segmentation runs in Rust on the file; its parts are painted in the Segment action only.
+  $effect(() => {
+    const sensitivity = segmentApplied;
+    const ready = sensitivity !== null && !together && !loading && !error;
+    const id = current.id;
+    segmentResult = null;
+    segmentError = null;
+    untrack(() => scene)?.setSegments(null);
+    if (!ready || sensitivity === null) {
+      segmentBusy = false;
+      return;
+    }
+    const abort = new AbortController();
+    segmentBusy = true;
+    fetch(segmentUrl(id, sensitivity), { signal: abort.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+        // `volume:triangles` per part, largest first.
+        const parts = (res.headers.get('x-parts') ?? '')
+          .split(',')
+          .filter(Boolean)
+          .map((p) => {
+            const [v, t] = p.split(':').map(Number);
+            return { volume: v, triangles: t };
+          });
+        scene?.setSegments(new Uint16Array(await res.arrayBuffer()));
+        segmentResult = { parts };
+      })
+      .catch((e) => {
+        if (!abort.signal.aborted) segmentError = e instanceof Error ? e.message : String(e);
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) segmentBusy = false;
+      });
+    return () => abort.abort();
+  });
+
+  $effect(() => {
+    const on = tool === 'segment' && !together && segmentResult !== null;
+    untrack(() => scene)?.setSegmentsVisible(on);
+  });
+
   // While picking cavities to fill, the others are dimmed.
   $effect(() => {
     const indices = tool === 'fill' ? selected : null;
@@ -270,6 +317,7 @@
     hollowApplied = null;
     showCavities = true;
     filled = [];
+    segmentApplied = null;
     const loaded = list.map(() => 0);
     const totals: (number | null)[] = list.map(() => null);
     const report = () => {
@@ -466,6 +514,14 @@
         showCavities = true;
         filled = [];
       }}
+      segmentSensitivity={settings.segmentSensitivity}
+      {segmentApplied}
+      {segmentBusy}
+      {segmentError}
+      {segmentResult}
+      onsegmentsensitivity={(value) => (settings = { ...settings, segmentSensitivity: value })}
+      onsegment={() => (segmentApplied = settings.segmentSensitivity / 100)}
+      onunsegment={() => (segmentApplied = null)}
       width={settings.panelWidth}
       onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}
       {layer}

@@ -45,11 +45,18 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     layouts per version in `mesh/blend.rs`, test files in `tests/data/blend`).
     Everything is reduced to triangles in millimetres.
   - `mesh/wire.rs` binary format the viewer receives (32-byte header + f32 positions).
-  - `hollow.rs` hollowing preview ("inner" mode): band-limited distances on a voxel
-    grid, outside found by flooding from the border (winding-independent), inner wall
+  - `voxel.rs` voxel grid shared by the previews below: band-limited distances to the
+    triangles and the outside found by flooding from the border (winding-independent).
+  - `hollow.rs` hollowing preview ("inner" mode): on the voxel grid, inner wall
     traced with marching tetrahedra, split into its separate closed cavities (each
     traps resin). Served as `hollow/{id}/{wall}/{sx}/{sy}/{sz}`, volumes and cavities
     in `x-*` headers; view only, never written to a file.
+  - `segment.rs` segmentation preview (Segment action): local thickness of the inside
+    (largest inscribed ball, from an exact distance transform), parts grown from the
+    thickest points while alike to their part's peak (`sensitivity`), small parts
+    merged; each triangle takes the part of its nearest grid point. Served as
+    `segment/{id}/{sensitivity}` (one `u16` per triangle, parts in `x-parts`); view
+    only, never written to a file.
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` guide images of groups (`group_images`) and models (`file_images`):
@@ -70,7 +77,7 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     never slows down startup. The layer preview (`LayerSlider.svelte`, on the scene)
     only clips the model at a height and fills the section through stencil parity,
     which does not depend on winding; it is not slicing. Floating actions on the scene
-    (`ViewerTools.svelte`: Model, Hollow, Fill Cavity) pick what `ViewerPanel.svelte`
+    (`ViewerTools.svelte`: Model, Hollow, Fill Cavity, Segment) pick what `ViewerPanel.svelte`
     shows: the scale and hollowing previews (`ModelScene.setScale`, `setHollow`,
     `setFilled` drops a filled cavity's run of triangles; view only: the file is never
     changed), the layer and the viewer settings
@@ -85,7 +92,7 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
 - Only the indexer thread writes during indexing; commands use a separate connection
   (WAL mode).
 - Binary data never goes through JSON: thumbnails (`thumb/{hash}`), meshes
-  (`mesh/{file id}`, `hollow/...`) and guide images (`image/{name}`) are served by the
+  (`mesh/{file id}`, `hollow/...`, `segment/...`) and guide images (`image/{name}`) are served by the
   `omo://localhost/...` protocol (`http://omo.localhost/...` on Windows).
 - Files are read with `fs::read`, not mmap: a file truncated while mapped would crash
   the app with SIGBUS. Binary STL is rendered straight from the read buffer.

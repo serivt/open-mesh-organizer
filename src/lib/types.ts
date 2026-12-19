@@ -222,3 +222,8 @@ export interface HollowResult {
   /** Separate closed cavities, largest first, with their triangles in the inner wall. */
   cavities: { volume: number; triangles: number }[];
 }
+
+/** Parts of a segmentation preview, largest first, in mm³ at the file's size. */
+export interface SegmentResult {
+  parts: { volume: number; triangles: number }[];
+}

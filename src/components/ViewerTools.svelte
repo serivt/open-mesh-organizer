@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type Tool = 'model' | 'hollow' | 'fill';
+  export type Tool = 'model' | 'hollow' | 'fill' | 'segment';
 </script>
 
 <script lang="ts">
@@ -56,6 +56,20 @@
       <path d="M19.5 14.5c0 0-1.5 2-1.5 3a1.5 1.5 0 003 0c0-1-1.5-3-1.5-3z" />
     </svg>
     <span>Fill Cavity</span>
+  </button>
+  <button
+    class:active={tool === 'segment'}
+    onclick={() => ontool('segment')}
+    disabled={!canHollow}
+    aria-pressed={tool === 'segment'}
+    title={canHollow ? 'Split the model into parts where its thickness changes' : 'Show a single part to segment it'}
+  >
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <circle cx="12" cy="6" r="3" />
+      <path d="M8.5 11h7l1 6h-9l1-6z" />
+      <path d="M8.5 12.5L5 16M15.5 12.5L19 16M10 17v4M14 17v4" />
+    </svg>
+    <span>Segment</span>
   </button>
 </div>
 
