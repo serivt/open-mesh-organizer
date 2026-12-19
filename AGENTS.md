@@ -62,6 +62,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     With `clean` (`clean_borders`), each part is one piece of surface (islands go to the
     neighbour sharing most edges; separate shells keep their part) and two parts that
     touch in more than one place or pinch at a corner merge, until stable.
+    In every mode, parts under 0.5% of the volume finally join the part they share
+    most edges with, or the nearest one (`absorb_tiny`, e.g. an eye shell in a head).
     Served as `segment/{id}/{sensitivity}/{thickness|creases}/{loose|clean}` (one `u16` per triangle,
     parts in `x-parts`); view only, never written to a file.
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).

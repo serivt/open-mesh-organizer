@@ -133,6 +133,26 @@ pub fn segment(src: &dyn TriangleSource, sensitivity: f32, creases: bool, clean:
             parts[l as usize].triangles += 1;
         }
     }
+    // Specks of parts, nearly empty, join a part beside them.
+    let mut joined = absorb_tiny(&tris, &surface, &tri_labels, &parts);
+    let mut tri_labels = tri_labels;
+    for l in tri_labels.iter_mut().filter(|l| **l != NONE) {
+        *l = joined.find(*l);
+    }
+    for p in 0..count {
+        let root = joined.find(p as u32) as usize;
+        if root != p {
+            let gone = std::mem::replace(
+                &mut parts[p],
+                Part {
+                    volume: 0.0,
+                    triangles: 0,
+                },
+            );
+            parts[root].volume += gone.volume;
+            parts[root].triangles += gone.triangles;
+        }
+    }
     // Number the parts that got triangles, largest first.
     let mut order: Vec<usize> = (0..count).filter(|&p| parts[p].triangles > 0).collect();
     order.sort_by(|&a, &b| parts[b].volume.total_cmp(&parts[a].volume));
@@ -1034,6 +1054,99 @@ fn curves(edges: &[[u32; 2]]) -> usize {
     if pinched { count.max(2) } else { count }
 }
 
+/// Parts under `MIN_SHARE` of the model's volume, smallest first, join the part
+/// they share most edges with, or, when they touch none (a speck of a shell set
+/// apart, like an eye in a head), the part nearest to them. Returns which part each
+/// one ended up in.
+fn absorb_tiny(tris: &[Triangle], surface: &Surface, labels: &[u32], parts: &[Part]) -> Sets {
+    use std::collections::HashMap;
+    let count = parts.len();
+    let mut volume: Vec<f64> = parts.iter().map(|p| p.volume).collect();
+    let min = MIN_SHARE * volume.iter().sum::<f64>();
+    let mut joined = Sets::new(count);
+    let mut tiny: Vec<u32> = (0..count as u32)
+        .filter(|&p| parts[p as usize].triangles > 0 && volume[p as usize] < min)
+        .collect();
+    if tiny.is_empty() {
+        return joined;
+    }
+    tiny.sort_by(|&a, &b| volume[a as usize].total_cmp(&volume[b as usize]).then(a.cmp(&b)));
+
+    let mut touching: Vec<HashMap<u32, usize>> = vec![HashMap::new(); count];
+    for &[_, _, a, b] in &surface.seams {
+        let (la, lb) = (labels[a as usize], labels[b as usize]);
+        if la != lb && la != NONE && lb != NONE {
+            *touching[la as usize].entry(lb).or_default() += 1;
+            *touching[lb as usize].entry(la).or_default() += 1;
+        }
+    }
+    // A sample of each part's surface, to find the nearest part to one that touches none.
+    let mut samples: Vec<Vec<Vec3>> = vec![Vec::new(); count];
+    let mut seen = vec![0usize; count];
+    for (t, &l) in labels.iter().enumerate() {
+        if l == NONE {
+            continue;
+        }
+        let n = &mut seen[l as usize];
+        *n += 1;
+        let step = (parts[l as usize].triangles / 256).max(1);
+        if (*n).is_multiple_of(step) {
+            samples[l as usize].push(centre(&tris[t]));
+        }
+    }
+
+    for p in tiny {
+        if joined.find(p) != p || volume[p as usize] >= min {
+            continue;
+        }
+        let mut contact: HashMap<u32, usize> = HashMap::new();
+        for (&o, &n) in &touching[p as usize] {
+            let o = joined.find(o);
+            if o != p {
+                *contact.entry(o).or_default() += n;
+            }
+        }
+        let into = match contact
+            .into_iter()
+            .max_by_key(|&(o, n)| (n, std::cmp::Reverse(o)))
+        {
+            Some((o, _)) => o,
+            None => {
+                let mut best: Option<(f32, u32)> = None;
+                for o in 0..count as u32 {
+                    if joined.find(o) != o || o == p || samples[o as usize].is_empty() {
+                        continue;
+                    }
+                    let d = samples[p as usize]
+                        .iter()
+                        .flat_map(|a| {
+                            samples[o as usize]
+                                .iter()
+                                .map(move |b| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>())
+                        })
+                        .fold(f32::INFINITY, f32::min);
+                    if best.is_none_or(|(bd, _)| d < bd) {
+                        best = Some((d, o));
+                    }
+                }
+                match best {
+                    Some((_, o)) => o,
+                    None => continue,
+                }
+            }
+        };
+        let keep = joined.union(into, p);
+        volume[keep as usize] += volume[p as usize];
+        let moved = std::mem::take(&mut touching[p as usize]);
+        for (o, n) in moved {
+            *touching[keep as usize].entry(o).or_default() += n;
+        }
+        let moved = std::mem::take(&mut samples[p as usize]);
+        samples[keep as usize].extend(moved);
+    }
+    joined
+}
+
 /// Union-find over grid points or parts.
 struct Sets {
     parent: Vec<u32>,
@@ -1296,6 +1409,16 @@ mod tests {
         // Two triangles' worth of edges meeting at corner 1: a figure eight.
         assert_eq!(curves(&[[0, 1], [1, 2], [2, 0], [1, 3], [3, 4], [4, 1]]), 2);
         assert_eq!(curves(&[[0, 1], [1, 2], [2, 3]]), 1);
+    }
+
+    #[test]
+    fn specks_join_the_nearest_part() {
+        // A big box and a tiny one apart from it: the speck joins the box.
+        let mut m = Mesh::default();
+        cube(&mut m, [0.0; 3], [20.0; 3]);
+        cube(&mut m, [22.0, 0.0, 0.0], [22.6, 0.6, 0.6]);
+        let s = segment(&m, 0.0, false, false);
+        assert_eq!(s.parts.len(), 1, "{:?}", s.parts);
     }
 
     #[test]
