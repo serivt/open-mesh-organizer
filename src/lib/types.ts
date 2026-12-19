@@ -223,6 +223,12 @@ export interface HollowResult {
   cavities: { volume: number; triangles: number }[];
 }
 
+/** How a segmentation preview splits: `sensitivity` from 0 to 1, by thickness or at the surface's folds. */
+export interface SegmentSettings {
+  sensitivity: number;
+  creases: boolean;
+}
+
 /** Parts of a segmentation preview, largest first, in mm³ at the file's size. */
 export interface SegmentResult {
   parts: { volume: number; triangles: number }[];

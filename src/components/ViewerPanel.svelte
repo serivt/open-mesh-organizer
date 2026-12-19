@@ -3,7 +3,7 @@
   // model's scale and layer, or its hollowing. The layer slider itself sits on the
   // scene. Scaling and hollowing only change the view: the file is never touched.
   import { HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH, SEGMENT_SENSITIVITY } from '../lib/viewerSettings';
-  import type { HollowResult, SegmentResult } from '../lib/types';
+  import type { HollowResult, SegmentResult, SegmentSettings } from '../lib/types';
   import { cavityColor, segmentColor } from '../viewer/scene';
   import type { Tool } from './ViewerTools.svelte';
 
@@ -47,12 +47,15 @@
     onremove: () => void;
     /** Sensitivity in the field, in %. */
     segmentSensitivity: number;
-    /** Sensitivity applied, from 0 to 1, or null while whole. */
-    segmentApplied: number | null;
+    /** Cut at the surface's folds instead of by thickness, in the field. */
+    segmentCreases: boolean;
+    /** The segmentation applied, or null while whole. */
+    segmentApplied: SegmentSettings | null;
     segmentBusy: boolean;
     segmentError: string | null;
     segmentResult: SegmentResult | null;
     onsegmentsensitivity: (value: number) => void;
+    onsegmentcreases: (on: boolean) => void;
     onsegment: () => void;
     onunsegment: () => void;
     /** Width in px; dragging the left edge changes it. */
@@ -88,11 +91,13 @@
     onapply,
     onremove,
     segmentSensitivity,
+    segmentCreases,
     segmentApplied,
     segmentBusy,
     segmentError,
     segmentResult,
     onsegmentsensitivity,
+    onsegmentcreases,
     onsegment,
     onunsegment,
     width,
@@ -402,7 +407,7 @@
     {:else if tool === 'segment'}
       <section>
         <h4>Segment</h4>
-        <label class="row" title="How big a change of thickness makes a cut: higher gives more parts">
+        <label class="row" title="How readily it cuts, by thickness or at creases: higher gives more parts">
           <span>Sensitivity</span>
           <span class="value">
             <input
@@ -427,10 +432,20 @@
           aria-label="Sensitivity"
         />
         <div class="ends"><span>Fewer parts</span><span>More parts</span></div>
+        <label class="check" title="Cut where the surface folds inwards, like the base of a flame on a tail, instead of where the thickness changes">
+          <input
+            type="checkbox"
+            checked={segmentCreases}
+            onchange={(e) => onsegmentcreases(e.currentTarget.checked)}
+          />
+          <span>Cut at creases</span>
+        </label>
         <button
           class="primary"
           onclick={onsegment}
-          disabled={!canHollow || segmentBusy || segmentApplied === segmentSensitivity / 100}
+          disabled={!canHollow ||
+            segmentBusy ||
+            (segmentApplied?.sensitivity === segmentSensitivity / 100 && segmentApplied.creases === segmentCreases)}
           title="Split the model into parts where its thickness changes"
         >
           {segmentBusy ? 'Segmenting…' : 'Apply'}
@@ -448,7 +463,11 @@
               </li>
             {/each}
           </ul>
-          <p class="note">Parts follow the changes of thickness, like a limb off a body. They have no names.</p>
+          <p class="note">
+            {segmentApplied.creases
+              ? 'Parts follow the folds of the surface, like a flame on a tail.'
+              : 'Parts follow the changes of thickness, like a limb off a body.'} They have no names.
+          </p>
           <button onclick={onunsegment} title="Show the model in one piece again">Remove</button>
         {/if}
         <p class="note">Only the view changes; the file stays as it is.</p>

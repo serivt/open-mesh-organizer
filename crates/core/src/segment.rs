@@ -12,6 +12,12 @@
 //! one triangle to the next, so borders come out as smooth curves rather than the
 //! grid's steps. A last pass over neighbouring triangles clears stray specks.
 //! Separate shells always come out as separate parts.
+//!
+//! With `creases`, the surface is cut instead where it folds inwards, like the base
+//! of a flame on a tail: each triangle is turned to face out (from the grid, since
+//! the file's winding cannot be trusted), the bend across each edge is measured,
+//! concave folds sharper than the sensitivity allows become cuts, and the surface
+//! between them makes the parts.
 
 use rayon::prelude::*;
 
@@ -28,6 +34,13 @@ const SLAB: usize = 8;
 const VOTE_REACH: f32 = 2.5;
 /// Rounds of the majority filter that clears specks on the surface.
 const SPECK_ROUNDS: usize = 4;
+/// Share of the surface, the most folded, that becomes cuts at sensitivity 0 and at
+/// 1; values between follow a geometric scale. Relative to the model, since how
+/// folded a surface gets varies a lot with its detail.
+const FOLD_SHARE: (f32, f32) = (0.01, 0.2);
+/// Least fold that can cut, as bend per mm times the model's radius: keeps convex
+/// and gently curved models whole.
+const FOLD_FLOOR: f32 = 2.0;
 /// No part at this grid point.
 const NONE: u32 = u32::MAX;
 /// Stands for "no outside point anywhere" in the squared distance transform.
@@ -48,9 +61,10 @@ pub struct Part {
     pub triangles: usize,
 }
 
-/// Splits `src` into parts. `sensitivity` runs from 0 (one part per shell) to 1
-/// (a cut at nearly every change of thickness).
-pub fn segment(src: &dyn TriangleSource, sensitivity: f32) -> Segments {
+/// Splits `src` into parts by thickness, or at its concave folds with `creases`.
+/// `sensitivity` runs from 0 (one part per shell, or only the sharpest folds) to 1
+/// (a cut at nearly every change).
+pub fn segment(src: &dyn TriangleSource, sensitivity: f32, creases: bool) -> Segments {
     let mut tris: Vec<Triangle> = Vec::with_capacity(src.triangle_count());
     src.for_each_triangle(&mut |t| tris.push(*t));
     if tris.is_empty() {
@@ -64,20 +78,32 @@ pub fn segment(src: &dyn TriangleSource, sensitivity: f32) -> Segments {
     let grid = Grid::around(&tris, 0.0, MAX_POINTS);
     let dist = distances(&tris, &grid, 2.0 * grid.step);
     let outside = flood_outside(&dist, &grid);
-    let depth = thickness(&outside, &grid);
-    let local = local_thickness(&depth, &outside, &grid);
+    let surface = Surface::weld(&tris);
 
-    let (mut labels, count) = regions(&local, &outside, &grid, ratio);
-    spread(&mut labels, &grid);
-
-    let tri_labels: Vec<u32> = tris
-        .par_iter()
-        .map(|t| {
-            let c = [0, 1, 2].map(|a| (t[0][a] + t[1][a] + t[2][a]) / 3.0);
-            vote(c, &labels, &outside, &grid)
-        })
-        .collect();
-    let tri_labels = smooth(&tris, tri_labels);
+    let (labels, tri_labels, count) = if creases {
+        let (tri_labels, count) = fold_parts(&tris, &surface, &outside, &grid, ratio);
+        let tri_labels = smooth(&surface, tri_labels);
+        // The inside goes to the part of the nearest surface, for the volumes.
+        let mut labels = vec![NONE; outside.len()];
+        for (t, &l) in tris.iter().zip(&tri_labels) {
+            let i = nearest_point(centre(t), &grid);
+            if labels[i] == NONE {
+                labels[i] = l;
+            }
+        }
+        spread(&mut labels, &grid);
+        (labels, tri_labels, count)
+    } else {
+        let depth = thickness(&outside, &grid);
+        let local = local_thickness(&depth, &outside, &grid);
+        let (mut labels, count) = regions(&local, &outside, &grid, ratio);
+        spread(&mut labels, &grid);
+        let tri_labels: Vec<u32> = tris
+            .par_iter()
+            .map(|t| vote(centre(t), &labels, &outside, &grid))
+            .collect();
+        (labels, smooth(&surface, tri_labels), count)
+    };
 
     let cells = (grid.step as f64).powi(3);
     let mut parts = vec![
@@ -392,44 +418,8 @@ fn regions(local: &[f32], outside: &[bool], grid: &Grid, ratio: f32) -> (Vec<u32
         }
     }
 
-    // Small regions join the neighbour they touch most, smallest first, until none is left.
-    let total: usize = size.iter().sum();
-    let min = (MIN_SHARE * total as f64).ceil() as usize;
-    let mut parts = Sets::new(count);
-    loop {
-        let mut order: Vec<u32> = (0..count as u32)
-            .filter(|&p| parts.find(p) == p && size[p as usize] < min)
-            .collect();
-        order.sort_by_key(|&p| size[p as usize]);
-        let mut merged = false;
-        for p in order {
-            if parts.find(p) != p || size[p as usize] >= min {
-                continue;
-            }
-            let mut contact: std::collections::HashMap<u32, usize> = Default::default();
-            for (&other, &n) in &touching[p as usize] {
-                let other = parts.find(other);
-                if other != p {
-                    *contact.entry(other).or_default() += n;
-                }
-            }
-            let Some((&into, _)) = contact.iter().max_by_key(|&(&o, &n)| (n, std::cmp::Reverse(o))) else {
-                continue;
-            };
-            let keep = parts.union(into, p);
-            let gone = if keep == into { p } else { into };
-            size[keep as usize] += size[gone as usize];
-            size[gone as usize] = 0;
-            let moved = std::mem::take(&mut touching[gone as usize]);
-            for (other, n) in moved {
-                *touching[keep as usize].entry(other).or_default() += n;
-            }
-            merged = true;
-        }
-        if !merged {
-            break;
-        }
-    }
+    let sizes: Vec<f64> = size.iter().map(|&n| n as f64).collect();
+    let mut parts = merge_small(sizes, touching);
 
     for l in labels.iter_mut().filter(|l| **l != NONE) {
         *l = parts.find(*l);
@@ -460,6 +450,50 @@ fn spread(labels: &mut [u32], grid: &Grid) {
             }
         }
     }
+}
+
+/// Parts under `MIN_SHARE` of the whole (by `size`) join the neighbour they touch
+/// most (`touching` counts shared faces or edges), smallest first, until none is left.
+fn merge_small(mut size: Vec<f64>, mut touching: Vec<std::collections::HashMap<u32, usize>>) -> Sets {
+    let count = size.len();
+    let total: f64 = size.iter().sum();
+    let min = MIN_SHARE * total;
+    let mut parts = Sets::new(count);
+    loop {
+        let mut order: Vec<u32> = (0..count as u32)
+            .filter(|&p| parts.find(p) == p && size[p as usize] < min)
+            .collect();
+        order.sort_by(|&a, &b| size[a as usize].total_cmp(&size[b as usize]));
+        let mut merged = false;
+        for p in order {
+            if parts.find(p) != p || size[p as usize] >= min {
+                continue;
+            }
+            let mut contact: std::collections::HashMap<u32, usize> = Default::default();
+            for (&other, &n) in &touching[p as usize] {
+                let other = parts.find(other);
+                if other != p {
+                    *contact.entry(other).or_default() += n;
+                }
+            }
+            let Some((&into, _)) = contact.iter().max_by_key(|&(&o, &n)| (n, std::cmp::Reverse(o))) else {
+                continue;
+            };
+            let keep = parts.union(into, p);
+            let gone = if keep == into { p } else { into };
+            size[keep as usize] += size[gone as usize];
+            size[gone as usize] = 0.0;
+            let moved = std::mem::take(&mut touching[gone as usize]);
+            for (other, n) in moved {
+                *touching[keep as usize].entry(other).or_default() += n;
+            }
+            merged = true;
+        }
+        if !merged {
+            break;
+        }
+    }
+    parts
 }
 
 /// The part the inside grid points within `VOTE_REACH` of `p` vote for, each with
@@ -506,28 +540,10 @@ fn vote(p: Vec3, labels: &[u32], outside: &[bool], grid: &Grid) -> u32 {
 
 /// Clears stray specks on the surface: a few times over, each triangle takes the
 /// part most of the triangles around it (sharing a corner) have.
-fn smooth(tris: &[Triangle], mut labels: Vec<u32>) -> Vec<u32> {
-    // Weld the corners that coincide, so triangles know their neighbours.
-    let mut ids: std::collections::HashMap<[i64; 3], u32> = std::collections::HashMap::new();
-    let corners: Vec<[u32; 3]> = tris
-        .iter()
-        .map(|t| {
-            t.map(|v| {
-                let key = v.map(|c| (c as f64 * 1e4).round() as i64);
-                let next = ids.len() as u32;
-                *ids.entry(key).or_insert(next)
-            })
-        })
-        .collect();
-    let mut around: Vec<Vec<u32>> = vec![Vec::new(); ids.len()];
-    for (t, c) in corners.iter().enumerate() {
-        for &v in c {
-            around[v as usize].push(t as u32);
-        }
-    }
-
+fn smooth(surface: &Surface, mut labels: Vec<u32>) -> Vec<u32> {
+    let Surface { corners, around, .. } = surface;
     for _ in 0..SPECK_ROUNDS {
-        let next: Vec<u32> = (0..tris.len())
+        let next: Vec<u32> = (0..labels.len())
             .into_par_iter()
             .map(|t| {
                 let own = labels[t];
@@ -556,6 +572,284 @@ fn smooth(tris: &[Triangle], mut labels: Vec<u32>) -> Vec<u32> {
         labels = next;
     }
     labels
+}
+
+/// Triangles with their coinciding corners welded: who shares a corner or an edge.
+struct Surface {
+    /// The welded corners of each triangle.
+    corners: Vec<[u32; 3]>,
+    /// The triangles around each corner.
+    around: Vec<Vec<u32>>,
+    /// The triangles across each triangle's edges.
+    across: Vec<Vec<u32>>,
+}
+
+impl Surface {
+    fn weld(tris: &[Triangle]) -> Surface {
+        let mut ids: std::collections::HashMap<[i64; 3], u32> = std::collections::HashMap::new();
+        let corners: Vec<[u32; 3]> = tris
+            .iter()
+            .map(|t| {
+                t.map(|v| {
+                    let key = v.map(|c| (c as f64 * 1e4).round() as i64);
+                    let next = ids.len() as u32;
+                    *ids.entry(key).or_insert(next)
+                })
+            })
+            .collect();
+        let mut around: Vec<Vec<u32>> = vec![Vec::new(); ids.len()];
+        let mut edges: std::collections::HashMap<(u32, u32), Vec<u32>> = Default::default();
+        for (t, c) in corners.iter().enumerate() {
+            for k in 0..3 {
+                around[c[k] as usize].push(t as u32);
+                let (a, b) = (c[k], c[(k + 1) % 3]);
+                if a != b {
+                    edges.entry((a.min(b), a.max(b))).or_default().push(t as u32);
+                }
+            }
+        }
+        let mut across: Vec<Vec<u32>> = vec![Vec::new(); tris.len()];
+        for shared in edges.values() {
+            for &a in shared {
+                for &b in shared {
+                    if a != b {
+                        across[a as usize].push(b);
+                    }
+                }
+            }
+        }
+        Surface {
+            corners,
+            around,
+            across,
+        }
+    }
+}
+
+fn centre(t: &Triangle) -> Vec3 {
+    [0, 1, 2].map(|a| (t[0][a] + t[1][a] + t[2][a]) / 3.0)
+}
+
+fn nearest_point(p: Vec3, grid: &Grid) -> usize {
+    let [x, y, z] = [0, 1, 2]
+        .map(|a| (((p[a] - grid.origin[a]) / grid.step).round().max(0.0) as usize).min(grid.n[a] - 1));
+    grid.index(x, y, z)
+}
+
+/// The triangle's normal turned to face out of the model, judged by which side of
+/// it the grid says is outside; zero when both sides look alike (thin walls).
+fn outward(t: &Triangle, outside: &[bool], grid: &Grid) -> Vec3 {
+    let e1 = [0, 1, 2].map(|a| t[1][a] - t[0][a]);
+    let e2 = [0, 1, 2].map(|a| t[2][a] - t[0][a]);
+    let n = [
+        e1[1] * e2[2] - e1[2] * e2[1],
+        e1[2] * e2[0] - e1[0] * e2[2],
+        e1[0] * e2[1] - e1[1] * e2[0],
+    ];
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if len == 0.0 {
+        return [0.0; 3];
+    }
+    let n = n.map(|c| c / len);
+    let c = centre(t);
+    let probe =
+        |sign: f32| outside[nearest_point([0, 1, 2].map(|a| c[a] + sign * n[a] * 1.5 * grid.step), grid)];
+    match (probe(1.0), probe(-1.0)) {
+        (true, false) => n,
+        (false, true) => n.map(|c| -c),
+        _ => [0.0; 3],
+    }
+}
+
+/// Parts of the surface between its concave folds. The bend of each triangle is the
+/// mean, over its edges, of the angle to the triangle across divided by the distance
+/// between their centres: positive where the surface folds inwards. It is averaged
+/// over a few rings of neighbours. The surface is flooded from its least bent points
+/// into basins, and neighbouring basins merge, weakest border first, while the mean
+/// bend along their border stays under the fold of the most folded share of the
+/// surface (set by the sensitivity).
+fn fold_parts(
+    tris: &[Triangle],
+    surface: &Surface,
+    outside: &[bool],
+    grid: &Grid,
+    sensitivity: f32,
+) -> (Vec<u32>, usize) {
+    let normals: Vec<Vec3> = tris.par_iter().map(|t| outward(t, outside, grid)).collect();
+    let centres: Vec<Vec3> = tris.iter().map(centre).collect();
+    let dot = |a: Vec3, b: Vec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let gap = |a: Vec3, b: Vec3| [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+
+    let mut bend: Vec<f32> = (0..tris.len())
+        .into_par_iter()
+        .map(|t| {
+            let n = normals[t];
+            if n == [0.0; 3] {
+                return 0.0;
+            }
+            let (mut sum, mut k) = (0.0, 0);
+            for &o in &surface.across[t] {
+                let m = normals[o as usize];
+                if m == [0.0; 3] {
+                    continue;
+                }
+                let g = gap(centres[t], centres[o as usize]);
+                let d = dot(g, g).sqrt().max(1e-6);
+                let angle = dot(n, m).clamp(-1.0, 1.0).acos();
+                // Inwards when the other triangle rises in front of this one.
+                sum += if dot(n, g) > 0.0 { angle } else { -angle } / d;
+                k += 1;
+            }
+            if k == 0 { 0.0 } else { sum / k as f32 }
+        })
+        .collect();
+
+    // Average over neighbours, about one grid step around.
+    let edge: f64 = tris
+        .iter()
+        .map(|t| {
+            let g = gap(t[0], t[1]);
+            (dot(g, g) as f64).sqrt()
+        })
+        .sum::<f64>()
+        / tris.len() as f64;
+    let rounds = ((grid.step as f64 / edge.max(1e-6)).round() as usize).clamp(1, 12);
+    for _ in 0..rounds {
+        bend = (0..tris.len())
+            .into_par_iter()
+            .map(|t| {
+                let (mut sum, mut k) = (bend[t], 1);
+                for &v in &surface.corners[t] {
+                    for &o in &surface.around[v as usize] {
+                        sum += bend[o as usize];
+                        k += 1;
+                    }
+                }
+                sum / k as f32
+            })
+            .collect();
+    }
+
+    let area: f64 = tris
+        .iter()
+        .map(|t| {
+            let (a, b) = (gap(t[0], t[1]), gap(t[0], t[2]));
+            let c = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            (dot(c, c) as f64).sqrt() / 2.0
+        })
+        .sum();
+    let radius = (area / (4.0 * std::f64::consts::PI)).sqrt() as f32;
+    let (few, many) = FOLD_SHARE;
+    let share = few * (many / few).powf(sensitivity);
+    let mut sorted: Vec<f32> = bend.iter().map(|&b| b * radius).collect();
+    sorted.par_sort_unstable_by(|a, b| a.total_cmp(b));
+    let at = ((sorted.len() - 1) as f32 * (1.0 - share)) as usize;
+    let limit = sorted[at].max(FOLD_FLOOR) / radius;
+
+    // Flood the surface from its least bent points: one basin per valley.
+    let mut order: Vec<u32> = (0..tris.len() as u32).collect();
+    order.par_sort_unstable_by(|&a, &b| bend[a as usize].total_cmp(&bend[b as usize]));
+    let mut labels = vec![NONE; tris.len()];
+    let mut count = 0u32;
+    for &t in &order {
+        let joined = surface.across[t as usize]
+            .iter()
+            .map(|&o| labels[o as usize])
+            .find(|&l| l != NONE);
+        labels[t as usize] = joined.unwrap_or_else(|| {
+            count += 1;
+            count - 1
+        });
+    }
+
+    // Basins meeting along a weak fold merge, the weakest first: a border is kept
+    // only where it is folded on average, so a gap here and there does not undo it.
+    let count = count as usize;
+    let mut borders: Vec<std::collections::HashMap<u32, (f32, usize)>> = vec![Default::default(); count];
+    for (t, others) in surface.across.iter().enumerate() {
+        for &o in others {
+            let (a, b) = (labels[t], labels[o as usize]);
+            if a != b {
+                let e = borders[a as usize].entry(b).or_default();
+                e.0 += (bend[t] + bend[o as usize]) / 2.0;
+                e.1 += 1;
+            }
+        }
+    }
+    let mut basins = Sets::new(count);
+    loop {
+        let mut weak: Vec<(f32, u32, u32)> = Vec::new();
+        for (a, map) in borders.iter().enumerate() {
+            for (&b, &(sum, n)) in map {
+                let mean = sum / n as f32;
+                if (a as u32) < b && mean < limit {
+                    weak.push((mean, a as u32, b));
+                }
+            }
+        }
+        if weak.is_empty() {
+            break;
+        }
+        weak.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut touched = vec![false; count];
+        for (_, a, b) in weak {
+            // Borders of parts merged in this round changed; they wait for the next.
+            if touched[a as usize] || touched[b as usize] {
+                continue;
+            }
+            let keep = basins.union(a, b);
+            let gone = if keep == a { b } else { a };
+            touched[a as usize] = true;
+            touched[b as usize] = true;
+            let moved = std::mem::take(&mut borders[gone as usize]);
+            for (other, (sum, n)) in moved {
+                if other == keep {
+                    continue;
+                }
+                let e = borders[keep as usize].entry(other).or_default();
+                e.0 += sum;
+                e.1 += n;
+                let back = borders[other as usize].remove(&gone).unwrap_or_default();
+                let e = borders[other as usize].entry(keep).or_default();
+                e.0 += back.0;
+                e.1 += back.1;
+            }
+            borders[keep as usize].remove(&gone);
+        }
+    }
+    for l in labels.iter_mut() {
+        *l = basins.find(*l);
+    }
+
+    // Tiny parts join the neighbour they share most edges with.
+    let mut size = vec![0f64; count];
+    for (t, &l) in labels.iter().enumerate() {
+        let (a, b) = (gap(tris[t][0], tris[t][1]), gap(tris[t][0], tris[t][2]));
+        let c = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
+        size[l as usize] += (dot(c, c) as f64).sqrt() / 2.0;
+    }
+    let mut touching: Vec<std::collections::HashMap<u32, usize>> = vec![Default::default(); count];
+    for (t, others) in surface.across.iter().enumerate() {
+        for &o in others {
+            let (a, b) = (labels[t], labels[o as usize]);
+            if a != b {
+                *touching[a as usize].entry(b).or_default() += 1;
+            }
+        }
+    }
+    let mut parts = merge_small(size, touching);
+    for l in labels.iter_mut() {
+        *l = parts.find(*l);
+    }
+    (labels, count)
 }
 
 /// Union-find over grid points or parts.
@@ -628,7 +922,7 @@ mod tests {
 
     #[test]
     fn a_thin_neck_splits_the_model() {
-        let s = segment(&dumbbell(), 0.5);
+        let s = segment(&dumbbell(), 0.5, false);
         // The two heavy ends, and the bar between them.
         assert!(s.parts.len() >= 2, "{:?}", s.parts);
         assert!((s.parts[0].volume - 8000.0).abs() / 8000.0 < 0.2, "{:?}", s.parts);
@@ -642,7 +936,7 @@ mod tests {
 
     #[test]
     fn no_sensitivity_keeps_one_part() {
-        let s = segment(&dumbbell(), 0.0);
+        let s = segment(&dumbbell(), 0.0, false);
         assert_eq!(s.parts.len(), 1, "{:?}", s.parts);
         assert!(s.labels.iter().all(|&l| l == 0));
     }
@@ -651,7 +945,7 @@ mod tests {
     fn a_box_is_one_part() {
         let mut m = Mesh::default();
         cube(&mut m, [0.0; 3], [20.0, 10.0, 30.0]);
-        let s = segment(&m, 1.0);
+        let s = segment(&m, 1.0, false);
         assert_eq!(s.parts.len(), 1, "{:?}", s.parts);
     }
 
@@ -660,7 +954,7 @@ mod tests {
         let mut m = Mesh::default();
         cube(&mut m, [0.0; 3], [10.0; 3]);
         cube(&mut m, [30.0, 0.0, 0.0], [40.0, 10.0, 10.0]);
-        let s = segment(&m, 0.0);
+        let s = segment(&m, 0.0, false);
         assert_eq!(s.parts.len(), 2, "{:?}", s.parts);
         assert_eq!(s.parts[0].triangles + s.parts[1].triangles, 24);
     }
@@ -677,10 +971,86 @@ mod tests {
         }
         let mut labels: Vec<u32> = (0..40).map(|t| if t < 20 { 0 } else { 1 }).collect();
         labels[6] = 1;
-        let smoothed = smooth(&tris, labels);
+        let smoothed = smooth(&Surface::weld(&tris), labels);
         assert_eq!(smoothed[6], 0);
         assert!(smoothed[..18].iter().all(|&l| l == 0), "{smoothed:?}");
         assert!(smoothed[22..].iter().all(|&l| l == 1), "{smoothed:?}");
+    }
+
+    /// A solid of revolution around z through the profile `(radius, z)`, from the
+    /// bottom centre up to the top centre, closed with fans at both ends.
+    fn revolve(profile: &[(f32, f32)], segments: usize) -> Mesh {
+        let at = |r: f32, z: f32, k: usize| {
+            let a = k as f32 / segments as f32 * std::f32::consts::TAU;
+            [r * a.cos(), r * a.sin(), z]
+        };
+        // About 0.5 mm between rings, like the meshes of real models.
+        let mut fine: Vec<(f32, f32)> = vec![profile[0]];
+        for w in profile.windows(2) {
+            let ((r0, z0), (r1, z1)) = (w[0], w[1]);
+            let n = (((r1 - r0).powi(2) + (z1 - z0).powi(2)).sqrt() / 0.5)
+                .ceil()
+                .max(1.0) as usize;
+            for i in 1..=n {
+                let f = i as f32 / n as f32;
+                fine.push((r0 + (r1 - r0) * f, z0 + (z1 - z0) * f));
+            }
+        }
+        let mut m = Mesh::default();
+        for w in fine.windows(2) {
+            let ((r0, z0), (r1, z1)) = (w[0], w[1]);
+            for k in 0..segments {
+                let (a, b) = (at(r0, z0, k), at(r0, z0, k + 1));
+                let (c, d) = (at(r1, z1, k + 1), at(r1, z1, k));
+                if r0 > 0.0 {
+                    m.push(&[a, b, c]);
+                }
+                if r1 > 0.0 {
+                    m.push(&[a, c, d]);
+                }
+            }
+        }
+        m
+    }
+
+    /// A 20 mm disc with a 8 mm peg on top: a concave fold all around the peg's foot.
+    fn peg() -> Mesh {
+        revolve(
+            &[
+                (0.0, 0.0),
+                (10.0, 0.0),
+                (10.0, 6.0),
+                (4.0, 6.0),
+                (4.0, 18.0),
+                (0.0, 18.0),
+            ],
+            96,
+        )
+    }
+
+    #[test]
+    fn a_fold_splits_the_surface() {
+        let s = segment(&peg(), 0.5, true);
+        assert_eq!(s.parts.len(), 2, "{:?}", s.parts);
+        // The peg's top and the disc's bottom fall on either side of the fold.
+        let m = peg();
+        let tris = m.positions.as_chunks::<9>().0;
+        let label = |z: f32| {
+            let t = tris
+                .iter()
+                .position(|c| c[2] == z && c[5] == z && c[8] == z)
+                .unwrap();
+            s.labels[t]
+        };
+        assert_ne!(label(0.0), label(18.0));
+    }
+
+    #[test]
+    fn folds_ignore_convex_edges() {
+        let mut m = Mesh::default();
+        cube(&mut m, [0.0; 3], [20.0, 10.0, 30.0]);
+        let s = segment(&m, 1.0, true);
+        assert_eq!(s.parts.len(), 1, "{:?}", s.parts);
     }
 
     #[test]

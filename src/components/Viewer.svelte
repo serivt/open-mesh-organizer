@@ -3,7 +3,7 @@
   import { groupParts, hollowUrl, imageUrl, meshUrl, segmentUrl, thumbUrl } from '../lib/api';
   import { displayName } from '../lib/format';
   import { groupColor, partColor } from '../lib/groups';
-  import type { GroupInfo, HollowResult, ModelSummary, SegmentResult, Tag } from '../lib/types';
+  import type { GroupInfo, HollowResult, ModelSummary, SegmentResult, SegmentSettings, Tag } from '../lib/types';
   import { loadViewerSettings, saveViewerSettings } from '../lib/viewerSettings';
   import LayerSlider from './LayerSlider.svelte';
   import TagChips from './TagChips.svelte';
@@ -74,7 +74,7 @@
   /** Cavities ticked in the Fill Cavity action. */
   let selected = $state.raw<number[]>([]);
   /** Sensitivity of the segmentation applied, from 0 to 1, or null while whole; the file is never changed. */
-  let segmentApplied = $state<number | null>(null);
+  let segmentApplied = $state.raw<SegmentSettings | null>(null);
   let segmentBusy = $state(false);
   let segmentError = $state<string | null>(null);
   let segmentResult = $state.raw<SegmentResult | null>(null);
@@ -180,19 +180,19 @@
 
   // Segmentation runs in Rust on the file; its parts are painted in the Segment action only.
   $effect(() => {
-    const sensitivity = segmentApplied;
-    const ready = sensitivity !== null && !together && !loading && !error;
+    const applied = segmentApplied;
+    const ready = applied !== null && !together && !loading && !error;
     const id = current.id;
     segmentResult = null;
     segmentError = null;
     untrack(() => scene)?.setSegments(null);
-    if (!ready || sensitivity === null) {
+    if (!ready || applied === null) {
       segmentBusy = false;
       return;
     }
     const abort = new AbortController();
     segmentBusy = true;
-    fetch(segmentUrl(id, sensitivity), { signal: abort.signal })
+    fetch(segmentUrl(id, applied.sensitivity, applied.creases), { signal: abort.signal })
       .then(async (res) => {
         if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
         // `volume:triangles` per part, largest first.
@@ -515,12 +515,15 @@
         filled = [];
       }}
       segmentSensitivity={settings.segmentSensitivity}
+      segmentCreases={settings.segmentCreases}
       {segmentApplied}
       {segmentBusy}
       {segmentError}
       {segmentResult}
       onsegmentsensitivity={(value) => (settings = { ...settings, segmentSensitivity: value })}
-      onsegment={() => (segmentApplied = settings.segmentSensitivity / 100)}
+      onsegmentcreases={(on) => (settings = { ...settings, segmentCreases: on })}
+      onsegment={() =>
+        (segmentApplied = { sensitivity: settings.segmentSensitivity / 100, creases: settings.segmentCreases })}
       onunsegment={() => (segmentApplied = null)}
       width={settings.panelWidth}
       onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}

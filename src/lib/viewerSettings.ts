@@ -9,6 +9,8 @@ export interface ViewerSettings {
   hollowWall: number;
   /** Sensitivity of the segmentation preview, in %: more cuts the higher. */
   segmentSensitivity: number;
+  /** Segment at the surface's concave folds instead of by thickness. */
+  segmentCreases: boolean;
 }
 
 const KEY = 'omo.viewer';
@@ -23,6 +25,7 @@ const DEFAULTS: ViewerSettings = {
   panelWidth: PANEL_WIDTH.default,
   hollowWall: 2,
   segmentSensitivity: 50,
+  segmentCreases: false,
 };
 
 export function loadViewerSettings(): ViewerSettings {
@@ -33,6 +36,7 @@ export function loadViewerSettings(): ViewerSettings {
       panelWidth: within(saved?.panelWidth, PANEL_WIDTH) ?? DEFAULTS.panelWidth,
       hollowWall: within(saved?.hollowWall, HOLLOW_WALL) ?? DEFAULTS.hollowWall,
       segmentSensitivity: within(saved?.segmentSensitivity, SEGMENT_SENSITIVITY) ?? DEFAULTS.segmentSensitivity,
+      segmentCreases: saved?.segmentCreases === true,
     };
   } catch {
     return { ...DEFAULTS };

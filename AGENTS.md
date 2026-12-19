@@ -55,9 +55,12 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     (largest inscribed ball, from an exact distance transform), parts grown from the
     thickest points while alike to their part's peak (`sensitivity`), small parts
     merged; each triangle takes the part the inside points around it vote for,
-    Gaussian-weighted so borders are smooth, then a majority filter clears specks. Served as
-    `segment/{id}/{sensitivity}` (one `u16` per triangle, parts in `x-parts`); view
-    only, never written to a file.
+    Gaussian-weighted so borders are smooth, then a majority filter clears specks. With
+    `creases` it cuts at concave folds of the surface instead: triangles turned outward
+    from the grid, bend per edge, basins flooded from the least bent and merged while
+    the mean bend along their border is under the folded share set by the sensitivity.
+    Served as `segment/{id}/{sensitivity}/{thickness|creases}` (one `u16` per triangle,
+    parts in `x-parts`); view only, never written to a file.
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` guide images of groups (`group_images`) and models (`file_images`):

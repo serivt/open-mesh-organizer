@@ -106,8 +106,9 @@ export const meshUrl = (id: number) => `${PROTOCOL_BASE}mesh/${id}`;
 /** Inner wall of the model hollowed with `wall` mm walls at `scale`; volumes in headers. */
 export const hollowUrl = (id: number, wall: number, scale: number[]) =>
   `${PROTOCOL_BASE}hollow/${id}/${wall}/${scale.join('/')}`;
-/** Part of each triangle of the model split with `sensitivity` (0 to 1); parts in a header. */
-export const segmentUrl = (id: number, sensitivity: number) => `${PROTOCOL_BASE}segment/${id}/${sensitivity}`;
+/** Part of each triangle of the model split with `sensitivity` (0 to 1), by thickness or at its folds; parts in a header. */
+export const segmentUrl = (id: number, sensitivity: number, creases: boolean) =>
+  `${PROTOCOL_BASE}segment/${id}/${sensitivity}/${creases ? 'creases' : 'thickness'}`;
 export const imageUrl = (name: string) => `${PROTOCOL_BASE}image/${name}`;
 
 /** Copies text; falls back to the legacy API where the async one is unavailable. */
