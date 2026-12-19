@@ -2,7 +2,7 @@
   // Viewer side panel: scale and layer of what is on screen, and the viewer
   // settings. The layer slider itself sits on the scene. Scaling only changes the
   // view: the file is never touched.
-  import { LAYER_HEIGHT } from '../lib/viewerSettings';
+  import { LAYER_HEIGHT, PANEL_WIDTH } from '../lib/viewerSettings';
 
   interface Props {
     /** X, Y and Z extents in the file, in mm, or null while unknown. */
@@ -20,10 +20,45 @@
     layer: number | null;
     count: number;
     onlayerheight: (value: number) => void;
+    /** Width in px; dragging the left edge changes it. */
+    width: number;
+    onwidth: (width: number) => void;
   }
 
-  let { size, scale, uniform, onscale, onuniform, height, layerHeight, layer, count, onlayerheight }: Props =
-    $props();
+  let {
+    size,
+    scale,
+    uniform,
+    onscale,
+    onuniform,
+    height,
+    layerHeight,
+    layer,
+    count,
+    onlayerheight,
+    width,
+    onwidth,
+  }: Props = $props();
+
+  /** Pointer x and width when the drag began. */
+  let drag = $state<{ x: number; width: number } | null>(null);
+
+  function resizeStart(e: PointerEvent) {
+    if (e.button !== 0) return;
+    drag = { x: e.clientX, width };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+
+  function resizeMove(e: PointerEvent) {
+    if (!drag) return;
+    // The panel grows towards the left.
+    const next = drag.width + drag.x - e.clientX;
+    onwidth(Math.round(Math.min(PANEL_WIDTH.max, Math.max(PANEL_WIDTH.min, next))));
+  }
+
+  function resizeEnd() {
+    drag = null;
+  }
 
   /** Ratio limits, as factors. */
   const RATIO = { min: 0.01, max: 10 };
@@ -84,97 +119,135 @@
   const pct = (f: number) => (f * 100).toFixed(1);
 </script>
 
-<aside class="info" aria-label="Model information">
-  <section>
-    <div class="heading">
-      <h4>Scale</h4>
-      {#if scaled}
-        <button class="reset" onclick={() => onscale([1, 1, 1])} title="Back to the file's size">Reset</button>
-      {/if}
-    </div>
-    <div class="scale">
-      <span></span>
-      <span class="col">Size (mm)</span>
-      <span class="col">Ratio (%)</span>
-      <span></span>
-      {#each AXES as axis, i (axis.name)}
-        <b class="axis" style:color={axis.color}>{axis.name}</b>
-        <input
-          type="number"
-          min="0"
-          step="0.1"
-          data-kind="size"
-          value={size ? mm(size[i] * scale[i]) : ''}
-          disabled={!size}
-          onchange={(e) => setSize(i, e)}
-          aria-label="{axis.name} size in mm"
-        />
-        <input
-          type="number"
-          min={RATIO.min * 100}
-          max={RATIO.max * 100}
-          step="1"
-          data-kind="ratio"
-          value={pct(scale[i])}
-          disabled={!size}
-          onchange={(e) => setPercent(i, e)}
-          aria-label="{axis.name} ratio in percent"
-        />
-        {#if i === 0}
-          <button
-            class="link"
-            class:on={uniform}
-            onclick={toggleUniform}
-            aria-pressed={uniform}
-            title={uniform ? 'Proportions kept: every axis scales together' : 'Each axis scales on its own'}
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-              {#if uniform}
-                <path
-                  d="M6.5 9.5l3-3M7 4.5l1.2-1.2a2.5 2.5 0 013.5 3.5L10.5 8M9 11.5l-1.2 1.2a2.5 2.5 0 01-3.5-3.5L5.5 8"
-                />
-              {:else}
-                <path
-                  d="M7 4.5l1.2-1.2a2.5 2.5 0 013.5 3.5L10.5 8M9 11.5l-1.2 1.2a2.5 2.5 0 01-3.5-3.5L5.5 8M3 3l2 2M13 13l-2-2"
-                />
-              {/if}
-            </svg>
-          </button>
+<div class="panel" style:width="{width}px">
+  <!-- Drag to resize; double-click for the default width. -->
+  <div
+    class="resize"
+    class:active={drag}
+    onpointerdown={resizeStart}
+    onpointermove={resizeMove}
+    onpointerup={resizeEnd}
+    onpointercancel={resizeEnd}
+    ondblclick={() => onwidth(PANEL_WIDTH.default)}
+    role="separator"
+    aria-orientation="vertical"
+    aria-label="Resize the panel"
+    title="Drag to resize the panel"
+  ></div>
+  <aside class="info" aria-label="Model information">
+    <section>
+      <div class="heading">
+        <h4>Scale</h4>
+        {#if scaled}
+          <button class="reset" onclick={() => onscale([1, 1, 1])} title="Back to the file's size">Reset</button>
         {/if}
-      {/each}
-    </div>
-    <p class="note">Only the view changes; the file stays as it is.</p>
-  </section>
+      </div>
+      <div class="scale">
+        <span></span>
+        <span class="col">Size (mm)</span>
+        <span class="col">Ratio (%)</span>
+        <span></span>
+        {#each AXES as axis, i (axis.name)}
+          <b class="axis" style:color={axis.color}>{axis.name}</b>
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            data-kind="size"
+            value={size ? mm(size[i] * scale[i]) : ''}
+            disabled={!size}
+            onchange={(e) => setSize(i, e)}
+            aria-label="{axis.name} size in mm"
+          />
+          <input
+            type="number"
+            min={RATIO.min * 100}
+            max={RATIO.max * 100}
+            step="1"
+            data-kind="ratio"
+            value={pct(scale[i])}
+            disabled={!size}
+            onchange={(e) => setPercent(i, e)}
+            aria-label="{axis.name} ratio in percent"
+          />
+          {#if i === 0}
+            <button
+              class="link"
+              class:on={uniform}
+              onclick={toggleUniform}
+              aria-pressed={uniform}
+              title={uniform ? 'Proportions kept: every axis scales together' : 'Each axis scales on its own'}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                {#if uniform}
+                  <path
+                    d="M6.5 9.5l3-3M7 4.5l1.2-1.2a2.5 2.5 0 013.5 3.5L10.5 8M9 11.5l-1.2 1.2a2.5 2.5 0 01-3.5-3.5L5.5 8"
+                  />
+                {:else}
+                  <path
+                    d="M7 4.5l1.2-1.2a2.5 2.5 0 013.5 3.5L10.5 8M9 11.5l-1.2 1.2a2.5 2.5 0 01-3.5-3.5L5.5 8M3 3l2 2M13 13l-2-2"
+                  />
+                {/if}
+              </svg>
+            </button>
+          {/if}
+        {/each}
+      </div>
+      <p class="note">Only the view changes; the file stays as it is.</p>
+    </section>
 
-  <section>
-    <h4>Layers</h4>
-    <dl>
-      <dt>Height</dt>
-      <dd>{count > 0 ? `${mm(z)} mm` : '–'}</dd>
-      <dt>Layer</dt>
-      <dd>{count > 0 ? `${(layer ?? count).toLocaleString()} / ${count.toLocaleString()}` : '–'}</dd>
-    </dl>
-    <label class="field" title="Layer height of the preview, as set in the slicer">
-      <span>Layer height</span>
-      <span class="value">
-        <input
-          type="number"
-          min={LAYER_HEIGHT.min}
-          max={LAYER_HEIGHT.max}
-          step="0.01"
-          value={layerHeight}
-          onchange={setLayerHeight}
-        />
-        <span class="unit">mm</span>
-      </span>
-    </label>
-  </section>
-</aside>
+    <section>
+      <h4>Layers</h4>
+      <dl>
+        <dt>Height</dt>
+        <dd>{count > 0 ? `${mm(z)} mm` : '–'}</dd>
+        <dt>Layer</dt>
+        <dd>{count > 0 ? `${(layer ?? count).toLocaleString()} / ${count.toLocaleString()}` : '–'}</dd>
+      </dl>
+      <label class="field" title="Layer height of the preview, as set in the slicer">
+        <span>Layer height</span>
+        <span class="value">
+          <input
+            type="number"
+            min={LAYER_HEIGHT.min}
+            max={LAYER_HEIGHT.max}
+            step="0.01"
+            value={layerHeight}
+            onchange={setLayerHeight}
+          />
+          <span class="unit">mm</span>
+        </span>
+      </label>
+    </section>
+  </aside>
+</div>
 
 <style>
-  .info {
-    width: 240px;
+  .panel {
+    position: relative;
     flex: none;
+    display: flex;
+  }
+
+  .resize {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -3px;
+    width: 6px;
+    z-index: 1;
+    cursor: ew-resize;
+    touch-action: none;
+  }
+
+  .resize:hover,
+  .resize.active {
+    background: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+
+  .info {
+    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 14px;

@@ -108,8 +108,9 @@
   function setLayerHeight(value: number) {
     if (layer !== null) layer = Math.max(1, Math.round((layer * settings.layerHeight) / value));
     settings = { ...settings, layerHeight: value };
-    saveViewerSettings(settings);
   }
+
+  $effect(() => saveViewerSettings(settings));
 
   $effect(() => {
     const id = model.group?.id;
@@ -313,6 +314,8 @@
       onuniform={(next) => (uniform = next)}
       height={modelHeight}
       layerHeight={settings.layerHeight}
+      width={settings.panelWidth}
+      onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}
       {layer}
       count={loading || error ? 0 : layerCount}
       onlayerheight={setLayerHeight}

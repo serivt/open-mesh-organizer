@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Layer preview in the viewer: a slider on the scene cuts the model at any layer, with an editable layer height.
-- Viewer side panel with the current layer and a scale preview: size in mm or ratio in %, per axis or locked together. The file is not changed.
+- Resizable viewer side panel with the current layer and a scale preview: size in mm or ratio in %, per axis or locked together. The file is not changed.
 
 ## [0.6.0] - 2026-12-11
 
