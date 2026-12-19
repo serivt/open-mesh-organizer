@@ -119,7 +119,7 @@
   }
 
   /** Time of one way of the layer sweep, in ms. */
-  const SWEEP_MS = 1200;
+  const SWEEP_MS = 2400;
   /** Animation frame of the running layer sweep, or 0. */
   let sweepFrame = 0;
   /** The next hollowing comes from Apply, so it gets a sweep when done. */
