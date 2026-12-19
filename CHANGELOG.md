@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Layer preview in the viewer: a side slider cuts the model at any layer, with an editable layer height.
+- Layer preview in the viewer: a slider on the scene cuts the model at any layer, with an editable layer height.
+- Viewer side panel with the model's dimensions and the current layer.
 
 ## [0.6.0] - 2026-12-11
 

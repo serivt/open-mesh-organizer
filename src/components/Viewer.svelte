@@ -5,8 +5,9 @@
   import { groupColor, partColor } from '../lib/groups';
   import type { GroupInfo, ModelSummary, Tag } from '../lib/types';
   import { loadViewerSettings, saveViewerSettings } from '../lib/viewerSettings';
-  import LayerPanel from './LayerPanel.svelte';
+  import LayerSlider from './LayerSlider.svelte';
   import TagChips from './TagChips.svelte';
+  import ViewerPanel from './ViewerPanel.svelte';
   import { loadMesh, type MeshData } from '../viewer/meshData';
   import { ModelScene } from '../viewer/scene';
 
@@ -241,8 +242,6 @@
       setLayer((layer ?? layerCount) + delta);
     }
   }
-
-  const mm = (v: number) => (v < 10 ? v.toFixed(2) : v.toFixed(1));
 </script>
 
 <svelte:window {onkeydown} />
@@ -295,14 +294,15 @@
       {:else if error}
         <div class="center error">{error}</div>
       {/if}
+      <LayerSlider {layer} count={loading || error ? 0 : layerCount} onlayer={setLayer} />
     </div>
 
-    <LayerPanel
+    <ViewerPanel
+      {size}
       height={modelHeight}
       layerHeight={settings.layerHeight}
       {layer}
       count={loading || error ? 0 : layerCount}
-      onlayer={setLayer}
       onlayerheight={setLayerHeight}
     />
 
@@ -394,14 +394,6 @@
   {/if}
 
   <footer>
-    {#if size}
-      <span class="dims">
-        <span><b class="x">X</b> {mm(size[0])}</span>
-        <span><b class="y">Y</b> {mm(size[1])}</span>
-        <span><b class="z">Z</b> {mm(size[2])}</span>
-        <span>mm</span>
-      </span>
-    {/if}
     {#if triangles}
       <span>{triangles.toLocaleString()} triangles</span>
     {/if}
@@ -510,24 +502,6 @@
 
   .error {
     color: var(--danger);
-  }
-
-  .dims {
-    display: flex;
-    gap: 12px;
-    color: var(--text);
-  }
-
-  .x {
-    color: #e0605a;
-  }
-
-  .y {
-    color: #5bb86a;
-  }
-
-  .z {
-    color: #5a8ee0;
   }
 
   .toggle {

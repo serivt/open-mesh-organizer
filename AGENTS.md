@@ -62,10 +62,10 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
 - `src`: Svelte 5 + TypeScript + Vite frontend (no SvelteKit).
   - `src/viewer/` three.js scene (Z up, flat shading without normals, render on demand)
     and the binary mesh loader. The viewer component is imported lazily so three.js
-    never slows down startup. The layer preview (`LayerPanel.svelte`) only clips the
-    model at a height and fills the section through stencil parity, which does not
-    depend on winding; it is not slicing. Viewer settings live in
-    `src/lib/viewerSettings.ts`.
+    never slows down startup. The layer preview (`LayerSlider.svelte`, on the scene)
+    only clips the model at a height and fills the section through stencil parity,
+    which does not depend on winding; it is not slicing. `ViewerPanel.svelte` shows the
+    dimensions and layer and holds the viewer settings (`src/lib/viewerSettings.ts`).
 
 ## Design rules worth knowing
 
