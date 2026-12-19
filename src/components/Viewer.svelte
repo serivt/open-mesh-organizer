@@ -67,8 +67,8 @@
   let hollowError = $state<string | null>(null);
   /** Volumes of the last hollowing, in mm³. */
   let hollowResult = $state.raw<HollowResult | null>(null);
-  /** The model see-through with its cavities in color. */
-  let showCavities = $state(false);
+  /** The model see-through with its cavities in color, while the Hollow action is picked. */
+  let showCavities = $state(true);
   const hollowWall = $derived(settings.hollowWall);
 
   const group = $derived(current.group);
@@ -165,8 +165,8 @@
   $effect(() => saveViewerSettings(settings));
 
   $effect(() => {
-    // Only while there are cavities to show.
-    const on = showCavities && (hollowResult?.cavities.length ?? 0) > 0;
+    // Only in the Hollow action, and while there are cavities to show.
+    const on = showCavities && tool === 'hollow' && !together && (hollowResult?.cavities.length ?? 0) > 0;
     untrack(() => scene)?.setCavitiesVisible(on);
   });
 
@@ -249,7 +249,7 @@
     layer = null;
     scale = [1, 1, 1];
     hollowApplied = null;
-    showCavities = false;
+    showCavities = true;
     const loaded = list.map(() => 0);
     const totals: (number | null)[] = list.map(() => null);
     const report = () => {
@@ -439,7 +439,7 @@
       }}
       onremove={() => {
         hollowApplied = null;
-        showCavities = false;
+        showCavities = true;
       }}
       width={settings.panelWidth}
       onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}
