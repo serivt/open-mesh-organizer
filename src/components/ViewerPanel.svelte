@@ -49,6 +49,8 @@
     segmentSensitivity: number;
     /** Cut at the surface's folds instead of by thickness, in the field. */
     segmentCreases: boolean;
+    /** One border per contact between two parts, in the field. */
+    segmentClean: boolean;
     /** The segmentation applied, or null while whole. */
     segmentApplied: SegmentSettings | null;
     segmentBusy: boolean;
@@ -56,6 +58,7 @@
     segmentResult: SegmentResult | null;
     onsegmentsensitivity: (value: number) => void;
     onsegmentcreases: (on: boolean) => void;
+    onsegmentclean: (on: boolean) => void;
     onsegment: () => void;
     onunsegment: () => void;
     /** Width in px; dragging the left edge changes it. */
@@ -92,12 +95,14 @@
     onremove,
     segmentSensitivity,
     segmentCreases,
+    segmentClean,
     segmentApplied,
     segmentBusy,
     segmentError,
     segmentResult,
     onsegmentsensitivity,
     onsegmentcreases,
+    onsegmentclean,
     onsegment,
     onunsegment,
     width,
@@ -440,12 +445,21 @@
           />
           <span>Cut at creases</span>
         </label>
+        <label
+          class="check"
+          title="Each part one piece, and every two parts meeting along a single border, so each could be cut off along clean openings"
+        >
+          <input type="checkbox" checked={segmentClean} onchange={(e) => onsegmentclean(e.currentTarget.checked)} />
+          <span>One border per contact</span>
+        </label>
         <button
           class="primary"
           onclick={onsegment}
           disabled={!canHollow ||
             segmentBusy ||
-            (segmentApplied?.sensitivity === segmentSensitivity / 100 && segmentApplied.creases === segmentCreases)}
+            (segmentApplied?.sensitivity === segmentSensitivity / 100 &&
+              segmentApplied.creases === segmentCreases &&
+              segmentApplied.clean === segmentClean)}
           title="Split the model into parts where its thickness changes"
         >
           {segmentBusy ? 'Segmenting…' : 'Apply'}

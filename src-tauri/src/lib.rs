@@ -478,8 +478,9 @@ fn rescan(state: State<AppState>) {
 /// Serves binary data over `omo://localhost/...` (`http://omo.localhost/...` on Windows):
 /// `thumb/{hash}` for thumbnails, `image/{name}` for group guide images,
 /// `mesh/{file id}` for the viewer, `hollow/{file id}/{wall}/{sx}/{sy}/{sz}` for
-/// the hollowing preview and `segment/{file id}/{sensitivity}/{thickness|creases}`
-/// for the segmentation preview.
+/// the hollowing preview and
+/// `segment/{file id}/{sensitivity}/{thickness|creases}/{loose|clean}` for the
+/// segmentation preview.
 fn serve(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     let response = if let Some(hash) = path.strip_prefix("/thumb/") {
@@ -605,12 +606,18 @@ fn hollow(state: &AppState, params: &str) -> tauri::http::Result<Response<Vec<u8
 
 /// The part of each triangle of a model, as little-endian `u16`s in the order of
 /// `mesh/{file id}`, split with `sensitivity` from 0 to 1 by thickness or at the
-/// surface's folds (`creases`). Each part goes in the `x-parts` header as
+/// surface's folds (`creases`), with one border per contact when `clean`. Each part
+/// goes in the `x-parts` header as
 /// `volume:triangles` (mm³, in the file's size), largest first.
 fn segment(state: &AppState, params: &str) -> tauri::http::Result<Response<Vec<u8>>> {
     let parts: Vec<&str> = params.split('/').collect();
-    let [id, sensitivity, mode] = parts[..] else {
+    let [id, sensitivity, mode, borders] = parts[..] else {
         return status(StatusCode::NOT_FOUND, "");
+    };
+    let clean = match borders {
+        "loose" => false,
+        "clean" => true,
+        _ => return status(StatusCode::NOT_FOUND, ""),
     };
     let creases = match mode {
         "thickness" => false,
@@ -636,7 +643,7 @@ fn segment(state: &AppState, params: &str) -> tauri::http::Result<Response<Vec<u
         .map_err(|e| format!("cannot read file: {e}"))
         .and_then(|data| {
             wire::with_model(location.format, &data, |m| {
-                omo_core::segment::segment(m, sensitivity, creases)
+                omo_core::segment::segment(m, sensitivity, creases, clean)
             })
             .map_err(|e| e.to_string())
         });

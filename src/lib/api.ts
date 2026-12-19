@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ask, open } from '@tauri-apps/plugin-dialog';
 import { isWindows } from './platform';
-import type { App, DuplicateStats, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Progress, Root, Tag, TagTarget } from './types';
+import type { App, DuplicateStats, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Progress, Root, SegmentSettings, Tag, TagTarget } from './types';
 
 export const listRoots = () => invoke<Root[]>('list_roots');
 export const addRoot = (path: string) => invoke<Root>('add_root', { path });
@@ -107,8 +107,8 @@ export const meshUrl = (id: number) => `${PROTOCOL_BASE}mesh/${id}`;
 export const hollowUrl = (id: number, wall: number, scale: number[]) =>
   `${PROTOCOL_BASE}hollow/${id}/${wall}/${scale.join('/')}`;
 /** Part of each triangle of the model split with `sensitivity` (0 to 1), by thickness or at its folds; parts in a header. */
-export const segmentUrl = (id: number, sensitivity: number, creases: boolean) =>
-  `${PROTOCOL_BASE}segment/${id}/${sensitivity}/${creases ? 'creases' : 'thickness'}`;
+export const segmentUrl = (id: number, { sensitivity, creases, clean }: SegmentSettings) =>
+  `${PROTOCOL_BASE}segment/${id}/${sensitivity}/${creases ? 'creases' : 'thickness'}/${clean ? 'clean' : 'loose'}`;
 export const imageUrl = (name: string) => `${PROTOCOL_BASE}image/${name}`;
 
 /** Copies text; falls back to the legacy API where the async one is unavailable. */

@@ -63,8 +63,9 @@ pub struct Part {
 
 /// Splits `src` into parts by thickness, or at its concave folds with `creases`.
 /// `sensitivity` runs from 0 (one part per shell, or only the sharpest folds) to 1
-/// (a cut at nearly every change).
-pub fn segment(src: &dyn TriangleSource, sensitivity: f32, creases: bool) -> Segments {
+/// (a cut at nearly every change). With `clean`, every part is one piece of surface
+/// and every two parts meet along a single border (see `clean_borders`).
+pub fn segment(src: &dyn TriangleSource, sensitivity: f32, creases: bool, clean: bool) -> Segments {
     let mut tris: Vec<Triangle> = Vec::with_capacity(src.triangle_count());
     src.for_each_triangle(&mut |t| tris.push(*t));
     if tris.is_empty() {
@@ -82,17 +83,7 @@ pub fn segment(src: &dyn TriangleSource, sensitivity: f32, creases: bool) -> Seg
 
     let (labels, tri_labels, count) = if creases {
         let (tri_labels, count) = fold_parts(&tris, &surface, &outside, &grid, ratio);
-        let tri_labels = smooth(&surface, tri_labels);
-        // The inside goes to the part of the nearest surface, for the volumes.
-        let mut labels = vec![NONE; outside.len()];
-        for (t, &l) in tris.iter().zip(&tri_labels) {
-            let i = nearest_point(centre(t), &grid);
-            if labels[i] == NONE {
-                labels[i] = l;
-            }
-        }
-        spread(&mut labels, &grid);
-        (labels, tri_labels, count)
+        (Vec::new(), smooth(&surface, tri_labels), count)
     } else {
         let depth = thickness(&outside, &grid);
         let local = local_thickness(&depth, &outside, &grid);
@@ -103,6 +94,25 @@ pub fn segment(src: &dyn TriangleSource, sensitivity: f32, creases: bool) -> Seg
             .map(|t| vote(centre(t), &labels, &outside, &grid))
             .collect();
         (labels, smooth(&surface, tri_labels), count)
+    };
+    let (labels, tri_labels) = if clean {
+        (Vec::new(), clean_borders(&surface, tri_labels))
+    } else {
+        (labels, tri_labels)
+    };
+    // Parts found on the surface give the inside to the nearest surface, for the volumes.
+    let labels = if labels.is_empty() {
+        let mut labels = vec![NONE; outside.len()];
+        for (t, &l) in tris.iter().zip(&tri_labels) {
+            let i = nearest_point(centre(t), &grid);
+            if labels[i] == NONE {
+                labels[i] = l;
+            }
+        }
+        spread(&mut labels, &grid);
+        labels
+    } else {
+        labels
     };
 
     let cells = (grid.step as f64).powi(3);
@@ -582,6 +592,8 @@ struct Surface {
     around: Vec<Vec<u32>>,
     /// The triangles across each triangle's edges.
     across: Vec<Vec<u32>>,
+    /// Edges shared by exactly two triangles: the two corners and the two triangles.
+    seams: Vec<[u32; 4]>,
 }
 
 impl Surface {
@@ -609,6 +621,11 @@ impl Surface {
             }
         }
         let mut across: Vec<Vec<u32>> = vec![Vec::new(); tris.len()];
+        let seams = edges
+            .iter()
+            .filter(|(_, shared)| shared.len() == 2)
+            .map(|(&(a, b), shared)| [a, b, shared[0], shared[1]])
+            .collect();
         for shared in edges.values() {
             for &a in shared {
                 for &b in shared {
@@ -622,6 +639,7 @@ impl Surface {
             corners,
             around,
             across,
+            seams,
         }
     }
 }
@@ -852,6 +870,164 @@ fn fold_parts(
     (labels, count)
 }
 
+/// Makes every part one piece of surface and every two parts meet along a single
+/// border, so each part could be cut off along clean openings. Until nothing
+/// changes: a part split into islands keeps its largest and gives the others to the
+/// neighbour sharing most edges with them (a piece on a separate shell, like an eye
+/// set in a head, has nothing to cut and keeps its part); two parts that touch in more than one
+/// place (their shared edges fall apart into separate curves, or pinch at a corner)
+/// become one. Ties are broken by number, so the result does not depend on hashing.
+fn clean_borders(surface: &Surface, mut labels: Vec<u32>) -> Vec<u32> {
+    use std::collections::HashMap;
+    for _ in 0..64 {
+        let mut changed = false;
+
+        // Islands: pieces of a part not joined to its largest piece across edges.
+        let mut piece = vec![NONE; labels.len()];
+        let mut pieces: Vec<(u32, usize)> = Vec::new();
+        let mut stack = Vec::new();
+        for start in 0..labels.len() {
+            if piece[start] != NONE {
+                continue;
+            }
+            let id = pieces.len() as u32;
+            let mut size = 0;
+            piece[start] = id;
+            stack.push(start as u32);
+            while let Some(t) = stack.pop() {
+                size += 1;
+                for &o in &surface.across[t as usize] {
+                    if piece[o as usize] == NONE && labels[o as usize] == labels[start] {
+                        piece[o as usize] = id;
+                        stack.push(o);
+                    }
+                }
+            }
+            pieces.push((labels[start], size));
+        }
+        let mut largest: HashMap<u32, u32> = HashMap::new();
+        for (id, &(label, size)) in pieces.iter().enumerate() {
+            let best = largest.entry(label).or_insert(id as u32);
+            if pieces[*best as usize].1 < size {
+                *best = id as u32;
+            }
+        }
+        // Each stray piece goes to the part it shares most edges with.
+        let mut votes: HashMap<u32, HashMap<u32, usize>> = HashMap::new();
+        for &[_, _, a, b] in &surface.seams {
+            let (pa, pb) = (piece[a as usize], piece[b as usize]);
+            if pa == pb {
+                continue;
+            }
+            for (p, other) in [(pa, b), (pb, a)] {
+                let (label, _) = pieces[p as usize];
+                if largest[&label] != p {
+                    *votes
+                        .entry(p)
+                        .or_default()
+                        .entry(labels[other as usize])
+                        .or_default() += 1;
+                }
+            }
+        }
+        let mut moved: HashMap<u32, u32> = HashMap::new();
+        for (p, counts) in votes {
+            let own = pieces[p as usize].0;
+            if let Some((&to, _)) = counts
+                .iter()
+                .filter(|(l, _)| **l != own)
+                .max_by_key(|&(l, n)| (*n, std::cmp::Reverse(*l)))
+            {
+                moved.insert(p, to);
+            }
+        }
+        if !moved.is_empty() {
+            for t in 0..labels.len() {
+                if let Some(&to) = moved.get(&piece[t]) {
+                    labels[t] = to;
+                }
+            }
+            continue;
+        }
+
+        // Pairs touching in more than one place: their shared edges, joined by
+        // shared corners, fall apart into separate curves.
+        let mut borders: HashMap<(u32, u32), Vec<[u32; 2]>> = HashMap::new();
+        for &[u, v, a, b] in &surface.seams {
+            let (la, lb) = (labels[a as usize], labels[b as usize]);
+            if la != lb {
+                borders.entry((la.min(lb), la.max(lb))).or_default().push([u, v]);
+            }
+        }
+        let mut size: HashMap<u32, usize> = HashMap::new();
+        for &l in &labels {
+            *size.entry(l).or_default() += 1;
+        }
+        let mut split: Vec<(u32, u32)> = borders
+            .into_iter()
+            .filter(|(_, edges)| curves(edges) > 1)
+            .map(|(pair, _)| pair)
+            .collect();
+        // Smallest pairs first, each part merged once per round.
+        split.sort_by_key(|&(a, b)| (size[&a].min(size[&b]), a, b));
+        let mut merged: HashMap<u32, u32> = HashMap::new();
+        for (a, b) in split {
+            if merged.contains_key(&a) || merged.contains_key(&b) {
+                continue;
+            }
+            let (keep, gone) = if size[&a] >= size[&b] { (a, b) } else { (b, a) };
+            merged.insert(gone, keep);
+            merged.insert(keep, keep);
+        }
+        for l in labels.iter_mut() {
+            if let Some(&to) = merged.get(l)
+                && to != *l
+            {
+                *l = to;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    labels
+}
+
+/// How many separate curves a set of edges makes, joined where they share a corner;
+/// a curve that pinches (three or more of its edges meet at a corner) counts as two.
+fn curves(edges: &[[u32; 2]]) -> usize {
+    let mut degree: std::collections::HashMap<u32, usize> = Default::default();
+    for &[u, v] in edges {
+        *degree.entry(u).or_default() += 1;
+        *degree.entry(v).or_default() += 1;
+    }
+    let pinched = degree.values().any(|&d| d > 2);
+    let mut parent: std::collections::HashMap<u32, u32> = Default::default();
+    fn find(parent: &mut std::collections::HashMap<u32, u32>, mut a: u32) -> u32 {
+        while let Some(&p) = parent.get(&a) {
+            if p == a {
+                break;
+            }
+            let up = parent.get(&p).copied().unwrap_or(p);
+            parent.insert(a, up);
+            a = up;
+        }
+        a
+    }
+    for &[u, v] in edges {
+        parent.entry(u).or_insert(u);
+        parent.entry(v).or_insert(v);
+        let (ru, rv) = (find(&mut parent, u), find(&mut parent, v));
+        if ru != rv {
+            parent.insert(ru, rv);
+        }
+    }
+    let keys: Vec<u32> = parent.keys().copied().collect();
+    let count = keys.into_iter().filter(|&k| find(&mut parent, k) == k).count();
+    if pinched { count.max(2) } else { count }
+}
+
 /// Union-find over grid points or parts.
 struct Sets {
     parent: Vec<u32>,
@@ -922,7 +1098,7 @@ mod tests {
 
     #[test]
     fn a_thin_neck_splits_the_model() {
-        let s = segment(&dumbbell(), 0.5, false);
+        let s = segment(&dumbbell(), 0.5, false, false);
         // The two heavy ends, and the bar between them.
         assert!(s.parts.len() >= 2, "{:?}", s.parts);
         assert!((s.parts[0].volume - 8000.0).abs() / 8000.0 < 0.2, "{:?}", s.parts);
@@ -936,7 +1112,7 @@ mod tests {
 
     #[test]
     fn no_sensitivity_keeps_one_part() {
-        let s = segment(&dumbbell(), 0.0, false);
+        let s = segment(&dumbbell(), 0.0, false, false);
         assert_eq!(s.parts.len(), 1, "{:?}", s.parts);
         assert!(s.labels.iter().all(|&l| l == 0));
     }
@@ -945,7 +1121,7 @@ mod tests {
     fn a_box_is_one_part() {
         let mut m = Mesh::default();
         cube(&mut m, [0.0; 3], [20.0, 10.0, 30.0]);
-        let s = segment(&m, 1.0, false);
+        let s = segment(&m, 1.0, false, false);
         assert_eq!(s.parts.len(), 1, "{:?}", s.parts);
     }
 
@@ -954,7 +1130,7 @@ mod tests {
         let mut m = Mesh::default();
         cube(&mut m, [0.0; 3], [10.0; 3]);
         cube(&mut m, [30.0, 0.0, 0.0], [40.0, 10.0, 10.0]);
-        let s = segment(&m, 0.0, false);
+        let s = segment(&m, 0.0, false, false);
         assert_eq!(s.parts.len(), 2, "{:?}", s.parts);
         assert_eq!(s.parts[0].triangles + s.parts[1].triangles, 24);
     }
@@ -1030,7 +1206,7 @@ mod tests {
 
     #[test]
     fn a_fold_splits_the_surface() {
-        let s = segment(&peg(), 0.5, true);
+        let s = segment(&peg(), 0.5, true, false);
         assert_eq!(s.parts.len(), 2, "{:?}", s.parts);
         // The peg's top and the disc's bottom fall on either side of the fold.
         let m = peg();
@@ -1049,8 +1225,71 @@ mod tests {
     fn folds_ignore_convex_edges() {
         let mut m = Mesh::default();
         cube(&mut m, [0.0; 3], [20.0, 10.0, 30.0]);
-        let s = segment(&m, 1.0, true);
+        let s = segment(&m, 1.0, true, false);
         assert_eq!(s.parts.len(), 1, "{:?}", s.parts);
+    }
+
+    /// An open tube along z, `rings` rows of `segments` quads, as a surface to label.
+    fn tube(segments: usize, rings: usize) -> Vec<Triangle> {
+        let at = |k: usize, z: usize| {
+            let a = k as f32 / segments as f32 * std::f32::consts::TAU;
+            [10.0 * a.cos(), 10.0 * a.sin(), z as f32]
+        };
+        let mut tris = Vec::new();
+        for z in 0..rings {
+            for k in 0..segments {
+                tris.push([at(k, z), at(k + 1, z), at(k + 1, z + 1)]);
+                tris.push([at(k, z), at(k + 1, z + 1), at(k, z + 1)]);
+            }
+        }
+        tris
+    }
+
+    #[test]
+    fn clean_borders_merge_parts_touching_twice() {
+        // Around the tube, part 1 is an arc between two stretches of part 0: they
+        // meet at both ends of the arc, so they become one.
+        let tris = tube(32, 4);
+        let labels: Vec<u32> = (0..tris.len())
+            .map(|t| u32::from((t / 2) % 32 >= 8 && (t / 2) % 32 < 16))
+            .collect();
+        let cleaned = clean_borders(&Surface::weld(&tris), labels);
+        assert!(cleaned.iter().all(|&l| l == cleaned[0]), "{cleaned:?}");
+    }
+
+    #[test]
+    fn clean_borders_keep_rings_and_drop_islands() {
+        // Bottom half part 0, top half part 1: one border all around, kept. A speck
+        // of part 1 down in part 0 is an island and goes back to part 0.
+        let tris = tube(32, 8);
+        let mut labels: Vec<u32> = (0..tris.len()).map(|t| u32::from(t >= tris.len() / 2)).collect();
+        labels[10] = 1;
+        let cleaned = clean_borders(&Surface::weld(&tris), labels);
+        assert_eq!(cleaned[10], 0);
+        assert!(cleaned[..tris.len() / 2].iter().all(|&l| l == 0));
+        assert!(cleaned[tris.len() / 2..].iter().all(|&l| l == 1));
+    }
+
+    #[test]
+    fn clean_borders_leave_lone_shells_alone() {
+        // Two separate tubes, both labelled 0: the smaller one has nothing to cut
+        // and stays in its part.
+        let mut tris = tube(16, 4);
+        let far: Vec<Triangle> = tube(16, 2)
+            .into_iter()
+            .map(|t| t.map(|v| [v[0] + 50.0, v[1], v[2]]))
+            .collect();
+        tris.extend(far);
+        let labels = vec![0; tris.len()];
+        let cleaned = clean_borders(&Surface::weld(&tris), labels);
+        assert!(cleaned.iter().all(|&l| l == 0));
+    }
+
+    #[test]
+    fn a_pinched_border_counts_twice() {
+        // Two triangles' worth of edges meeting at corner 1: a figure eight.
+        assert_eq!(curves(&[[0, 1], [1, 2], [2, 0], [1, 3], [3, 4], [4, 1]]), 2);
+        assert_eq!(curves(&[[0, 1], [1, 2], [2, 3]]), 1);
     }
 
     #[test]

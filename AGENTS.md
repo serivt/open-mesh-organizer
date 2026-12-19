@@ -59,7 +59,10 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     `creases` it cuts at concave folds of the surface instead: triangles turned outward
     from the grid, bend per edge, basins flooded from the least bent and merged while
     the mean bend along their border is under the folded share set by the sensitivity.
-    Served as `segment/{id}/{sensitivity}/{thickness|creases}` (one `u16` per triangle,
+    With `clean` (`clean_borders`), each part is one piece of surface (islands go to the
+    neighbour sharing most edges; separate shells keep their part) and two parts that
+    touch in more than one place or pinch at a corner merge, until stable.
+    Served as `segment/{id}/{sensitivity}/{thickness|creases}/{loose|clean}` (one `u16` per triangle,
     parts in `x-parts`); view only, never written to a file.
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.

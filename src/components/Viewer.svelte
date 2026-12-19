@@ -192,7 +192,7 @@
     }
     const abort = new AbortController();
     segmentBusy = true;
-    fetch(segmentUrl(id, applied.sensitivity, applied.creases), { signal: abort.signal })
+    fetch(segmentUrl(id, applied), { signal: abort.signal })
       .then(async (res) => {
         if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
         // `volume:triangles` per part, largest first.
@@ -516,14 +516,20 @@
       }}
       segmentSensitivity={settings.segmentSensitivity}
       segmentCreases={settings.segmentCreases}
+      segmentClean={settings.segmentClean}
       {segmentApplied}
       {segmentBusy}
       {segmentError}
       {segmentResult}
       onsegmentsensitivity={(value) => (settings = { ...settings, segmentSensitivity: value })}
       onsegmentcreases={(on) => (settings = { ...settings, segmentCreases: on })}
+      onsegmentclean={(on) => (settings = { ...settings, segmentClean: on })}
       onsegment={() =>
-        (segmentApplied = { sensitivity: settings.segmentSensitivity / 100, creases: settings.segmentCreases })}
+        (segmentApplied = {
+          sensitivity: settings.segmentSensitivity / 100,
+          creases: settings.segmentCreases,
+          clean: settings.segmentClean,
+        })}
       onunsegment={() => (segmentApplied = null)}
       width={settings.panelWidth}
       onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}

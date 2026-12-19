@@ -11,6 +11,8 @@ export interface ViewerSettings {
   segmentSensitivity: number;
   /** Segment at the surface's concave folds instead of by thickness. */
   segmentCreases: boolean;
+  /** Segment with one border per contact between two parts. */
+  segmentClean: boolean;
 }
 
 const KEY = 'omo.viewer';
@@ -26,6 +28,7 @@ const DEFAULTS: ViewerSettings = {
   hollowWall: 2,
   segmentSensitivity: 50,
   segmentCreases: false,
+  segmentClean: false,
 };
 
 export function loadViewerSettings(): ViewerSettings {
@@ -37,6 +40,7 @@ export function loadViewerSettings(): ViewerSettings {
       hollowWall: within(saved?.hollowWall, HOLLOW_WALL) ?? DEFAULTS.hollowWall,
       segmentSensitivity: within(saved?.segmentSensitivity, SEGMENT_SENSITIVITY) ?? DEFAULTS.segmentSensitivity,
       segmentCreases: saved?.segmentCreases === true,
+      segmentClean: saved?.segmentClean === true,
     };
   } catch {
     return { ...DEFAULTS };
