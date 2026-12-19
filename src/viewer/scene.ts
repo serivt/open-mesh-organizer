@@ -3,6 +3,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import type { MeshData } from './meshData';
 import { TriangleGrid } from './triangleGrid';
 
@@ -70,8 +71,15 @@ export class ModelScene {
     material: new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide }),
     pixel: new Uint8Array(4),
   };
+  /** Turn of the model on screen, about its centre; the file is never changed. */
+  private rotation = new THREE.Quaternion();
+  /** Rings to turn the model with the pointer, on `pivot` at the model's centre. */
+  private gizmo: TransformControls;
+  private pivot = new THREE.Object3D();
   /** Called with the height of the model above the bed whenever it is placed. */
   onHeight: ((height: number) => void) | null = null;
+  /** Called with the turn in degrees (X, Y, Z, applied in that order) after the rings turn the model. */
+  onRotate: ((degrees: [number, number, number]) => void) | null = null;
 
   constructor(private canvas: HTMLCanvasElement) {
     // The stencil fills the section of the layer preview.
@@ -118,6 +126,20 @@ export class ModelScene {
     this.ring.renderOrder = 3;
     this.ring.visible = false;
     this.scene.add(this.ring);
+
+    this.gizmo = new TransformControls(this.camera, canvas);
+    this.gizmo.setMode('rotate');
+    this.gizmo.setSpace('world');
+    this.gizmo.enabled = false;
+    this.gizmo.getHelper().visible = false;
+    // Turning by the rings, not orbiting the camera.
+    this.gizmo.addEventListener('dragging-changed', (e) => {
+      this.controls.enabled = !e.value;
+      if (!e.value) this.turned();
+    });
+    this.gizmo.addEventListener('objectChange', () => this.turning());
+    this.gizmo.addEventListener('change', () => this.requestRender());
+    this.scene.add(this.pivot, this.gizmo.getHelper());
     this.pick.material.clippingPlanes = [this.clip];
     canvas.addEventListener('pointermove', this.brushMove);
     canvas.addEventListener('pointerdown', this.brushDown);
@@ -147,8 +169,9 @@ export class ModelScene {
       box.union(new THREE.Box3(new THREE.Vector3(...mesh.min), new THREE.Vector3(...mesh.max)));
     }
     this.fileBox = box;
-    // Each model starts whole and at its own size.
+    // Each model starts whole, unturned and at its own size.
     this.scale.set(1, 1, 1);
+    this.rotation.identity();
     this.cut = null;
     this.xray = false;
     this.segments = null;
@@ -178,14 +201,87 @@ export class ModelScene {
     this.requestRender();
   }
 
-  /** Rests the model on the bed, centred, at the current scale. */
+  /**
+   * Turns the model by `degrees` about X, Y and Z (in that order) and rests it on
+   * the bed again.
+   */
+  setRotation(degrees: [number, number, number]) {
+    const next = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(...(degrees.map((d) => THREE.MathUtils.degToRad(d)) as [number, number, number]), 'XYZ'),
+    );
+    if (next.angleTo(this.rotation) < 1e-6) return;
+    this.rotation.copy(next);
+    this.place();
+    this.requestRender();
+  }
+
+  /** Shows the rings that turn the model with the pointer. */
+  setRotationGizmo(visible: boolean) {
+    const on = visible && this.model !== null;
+    this.gizmo.enabled = on;
+    this.gizmo.getHelper().visible = on;
+    if (on) this.gizmo.attach(this.pivot);
+    else this.gizmo.detach();
+    this.requestRender();
+  }
+
+  /** While the rings turn: the model follows the pivot, its centre staying put. */
+  private turning() {
+    if (!this.model) return;
+    this.model.quaternion.copy(this.pivot.quaternion);
+    const centre = this.fileBox.getCenter(new THREE.Vector3()).multiply(this.scale).applyQuaternion(this.pivot.quaternion);
+    this.model.position.copy(this.pivot.position).sub(centre);
+    this.requestRender();
+  }
+
+  /** After the rings turn: rest the model on the bed again and report the angles. */
+  private turned() {
+    this.rotation.copy(this.pivot.quaternion);
+    this.place();
+    const euler = new THREE.Euler().setFromQuaternion(this.rotation, 'XYZ');
+    const degrees = euler.toArray().slice(0, 3).map((r) => Math.round(THREE.MathUtils.radToDeg(r as number) * 10) / 10);
+    this.onRotate?.(degrees as [number, number, number]);
+  }
+
+  /**
+   * Bounds of the model turned and scaled, before it is moved onto the bed. Turned,
+   * the corners of the file's box would leave it floating, so every corner of every
+   * triangle is measured.
+   */
+  private turnedBounds(): THREE.Box3 {
+    const box = this.fileBox.clone();
+    box.min.multiply(this.scale);
+    box.max.multiply(this.scale);
+    if (!this.model || this.rotation.angleTo(new THREE.Quaternion()) < 1e-9) return box;
+    const e = new THREE.Matrix4().compose(new THREE.Vector3(), this.rotation, this.scale).elements;
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    const parts = this.model.children.filter((c) => c !== this.hollow) as THREE.Mesh[];
+    for (const mesh of parts) {
+      const p = mesh.geometry.getAttribute('position').array as Float32Array;
+      for (let i = 0; i < p.length; i += 3) {
+        const [x, y, z] = [p[i], p[i + 1], p[i + 2]];
+        for (let a = 0; a < 3; a++) {
+          const v = e[a] * x + e[4 + a] * y + e[8 + a] * z;
+          if (v < min[a]) min[a] = v;
+          if (v > max[a]) max[a] = v;
+        }
+      }
+    }
+    return new THREE.Box3(new THREE.Vector3(...min), new THREE.Vector3(...max));
+  }
+
+  /** Rests the model on the bed, centred, at the current turn and scale. */
   private place() {
     if (!this.model) return;
-    const box = this.fileBox;
-    const center = new THREE.Vector3((box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, box.min.z);
+    this.model.quaternion.copy(this.rotation);
     this.model.scale.copy(this.scale);
-    this.model.position.copy(center).multiply(this.scale).negate();
-    const size = box.getSize(new THREE.Vector3()).multiply(this.scale);
+    const turned = this.turnedBounds();
+    const size = turned.getSize(new THREE.Vector3());
+    this.model.position.set(-(turned.min.x + turned.max.x) / 2, -(turned.min.y + turned.max.y) / 2, -turned.min.z);
+    // The rings sit at the model's centre, turned as it is.
+    this.pivot.position.set(0, 0, size.z / 2);
+    this.pivot.quaternion.copy(this.rotation);
 
     if (this.bed) {
       this.scene.remove(this.bed);
@@ -424,6 +520,7 @@ export class ModelScene {
     this.canvas.removeEventListener('pointerdown', this.brushDown);
     this.canvas.removeEventListener('pointerup', this.brushUp);
     this.canvas.removeEventListener('pointerleave', this.brushLeave);
+    this.gizmo.dispose();
     this.clearModel();
     for (const mesh of [this.cap, this.ring]) {
       mesh.geometry.dispose();

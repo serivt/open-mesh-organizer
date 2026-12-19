@@ -59,6 +59,8 @@
   let scale = $state.raw([1, 1, 1]);
   /** Scaling one axis scales the others alike. */
   let uniform = $state(true);
+  /** Turn of the model on screen, in degrees about X, Y and Z; the file is never changed. */
+  let rotation = $state.raw<[number, number, number]>([0, 0, 0]);
   /** Action picked on the scene; the side panel shows its settings. */
   let tool = $state<Tool>('model');
   /** Wall thickness of the hollowing preview applied, or null while solid; the file is never changed. */
@@ -127,6 +129,8 @@
   onMount(() => {
     scene = new ModelScene(canvas);
     scene.onHeight = (height) => (modelHeight = height);
+    // The rings on the model turned it by hand.
+    scene.onRotate = (degrees) => (rotation = degrees);
     return () => {
       stopSweep();
       scene?.dispose();
@@ -192,6 +196,17 @@
   }
 
   $effect(() => saveViewerSettings(settings));
+
+  $effect(() => {
+    const degrees = rotation;
+    untrack(() => scene)?.setRotation(degrees);
+  });
+
+  // The rings to turn the model show in the Model action, once a single model is on screen.
+  $effect(() => {
+    const on = tool === 'model' && !together && !loading && !error && meshes.length > 0;
+    untrack(() => scene)?.setRotationGizmo(on);
+  });
 
   $effect(() => {
     const indices = filled;
@@ -387,6 +402,7 @@
     stopSweep();
     layer = null;
     scale = [1, 1, 1];
+    rotation = [0, 0, 0];
     hollowApplied = null;
     showCavities = true;
     filled = [];
@@ -561,6 +577,8 @@
       {scale}
       {uniform}
       onscale={(next) => (scale = next)}
+      {rotation}
+      onrotation={(next) => (rotation = next)}
       onuniform={(next) => (uniform = next)}
       height={modelHeight}
       layerHeight={settings.layerHeight}

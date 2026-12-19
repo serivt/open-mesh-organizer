@@ -89,7 +89,9 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     only clips the model at a height and fills the section through stencil parity,
     which does not depend on winding; it is not slicing. Floating actions on the scene
     (`ViewerTools.svelte`: Model, Hollow, Fill Cavity, Segment) pick what `ViewerPanel.svelte`
-    shows: the scale and hollowing previews (`ModelScene.setScale`, `setHollow`,
+    shows: the scale, turn and hollowing previews (`ModelScene.setScale`,
+    `setRotation` with three's `TransformControls` rings in the Model action, resting
+    the turned model on the bed from every vertex; `setHollow`,
     `setFilled` drops a filled cavity's run of triangles; segment parts are painted
     with `setSegments`, brought out with `setSegmentHighlight`, merged in the view
     only with `setSegmentMerges` and painted by hand with `setBrush` (surface found

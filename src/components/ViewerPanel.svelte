@@ -17,6 +17,9 @@
     uniform: boolean;
     onscale: (scale: number[]) => void;
     onuniform: (uniform: boolean) => void;
+    /** Turn in degrees about X, Y and Z, applied in that order. */
+    rotation: [number, number, number];
+    onrotation: (degrees: [number, number, number]) => void;
     /** Height of the model above the bed, in mm; 0 while nothing is shown. */
     height: number;
     layerHeight: number;
@@ -91,6 +94,8 @@
     uniform,
     onscale,
     onuniform,
+    rotation,
+    onrotation,
     height,
     layerHeight,
     layer,
@@ -268,6 +273,27 @@
     if (clamped !== hollowWall) onhollowwall(clamped);
   }
 
+  /** An angle between -180° and 180°. */
+  const wrap = (d: number) => {
+    const w = ((((d + 180) % 360) + 360) % 360) - 180;
+    return Math.round(w * 10) / 10;
+  };
+
+  function turn(axis: number, degrees: number) {
+    onrotation(rotation.map((d, i) => (i === axis ? wrap(degrees) : d)) as [number, number, number]);
+  }
+
+  function setAngle(axis: number, e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const value = Number(input.value);
+    if (!Number.isFinite(value)) {
+      input.value = String(rotation[axis]);
+      return;
+    }
+    input.value = String(wrap(value));
+    turn(axis, value);
+  }
+
   function setLayerHeight(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
     const value = Number(input.value);
@@ -360,6 +386,31 @@
           {/each}
         </div>
         <p class="note">Only the view changes; the file stays as it is.</p>
+      </section>
+
+      <section>
+        <div class="heading">
+          <h4>Rotation</h4>
+          {#if rotation.some((d) => d !== 0)}
+            <button class="reset" onclick={() => onrotation([0, 0, 0])} title="Back to how the file lies">Reset</button>
+          {/if}
+        </div>
+        <div class="rotation">
+          {#each AXES as axis, i (axis.name)}
+            <b class="axis" style:color={axis.color}>{axis.name}</b>
+            <button class="step" onclick={() => turn(i, rotation[i] - 90)} title="Turn -90° about {axis.name}">−90</button>
+            <input
+              type="number"
+              step="1"
+              value={rotation[i]}
+              onchange={(e) => setAngle(i, e)}
+              aria-label="{axis.name} angle in degrees"
+            />
+            <span class="unit">°</span>
+            <button class="step" onclick={() => turn(i, rotation[i] + 90)} title="Turn +90° about {axis.name}">+90</button>
+          {/each}
+        </div>
+        <p class="note">Or drag a ring on the model to turn it about that axis.</p>
       </section>
 
       <section>
@@ -801,6 +852,25 @@
     border-color: var(--accent);
     color: var(--accent);
     font-weight: 600;
+  }
+
+  .rotation {
+    display: grid;
+    grid-template-columns: 12px auto 1fr 10px auto;
+    align-items: center;
+    gap: 4px 6px;
+  }
+
+  .rotation input {
+    width: 100%;
+    min-width: 0;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .step {
+    padding: 0 6px;
+    font-size: 11px;
   }
 
   .slider {
