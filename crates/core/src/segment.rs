@@ -7,12 +7,15 @@
 //! the model and covers it. Thickness is smooth within a part and jumps where a thin
 //! part leaves a thick one (an arm at the shoulder), so neighbouring points join
 //! while their thickness is alike, as set by the sensitivity. Tiny parts join the
-//! neighbour they touch most, and each triangle takes the part of the grid point
-//! nearest to it. Separate shells always come out as separate parts.
+//! neighbour they touch most. Each triangle then takes the part most inside points
+//! around it vote for, weighted by their distance: the weights change smoothly from
+//! one triangle to the next, so borders come out as smooth curves rather than the
+//! grid's steps. A last pass over neighbouring triangles clears stray specks.
+//! Separate shells always come out as separate parts.
 
 use rayon::prelude::*;
 
-use crate::mesh::{Triangle, TriangleSource};
+use crate::mesh::{Triangle, TriangleSource, Vec3};
 use crate::voxel::{Grid, distances, flood_outside};
 
 /// Grid points used: segmentation follows the overall shape, so a coarse grid will do.
@@ -21,6 +24,10 @@ const MAX_POINTS: f64 = 600_000.0;
 const MIN_SHARE: f64 = 0.005;
 /// Grid layers per parallel task when spreading the balls.
 const SLAB: usize = 8;
+/// Reach of a triangle's vote, in grid steps; wider gives rounder borders.
+const VOTE_REACH: f32 = 2.5;
+/// Rounds of the majority filter that clears specks on the surface.
+const SPECK_ROUNDS: usize = 4;
 /// No part at this grid point.
 const NONE: u32 = u32::MAX;
 /// Stands for "no outside point anywhere" in the squared distance transform.
@@ -63,17 +70,14 @@ pub fn segment(src: &dyn TriangleSource, sensitivity: f32) -> Segments {
     let (mut labels, count) = regions(&local, &outside, &grid, ratio);
     spread(&mut labels, &grid);
 
-    // Each triangle takes the part of the grid point nearest its centre.
     let tri_labels: Vec<u32> = tris
         .par_iter()
         .map(|t| {
             let c = [0, 1, 2].map(|a| (t[0][a] + t[1][a] + t[2][a]) / 3.0);
-            let [x, y, z] = [0, 1, 2].map(|a| {
-                (((c[a] - grid.origin[a]) / grid.step).round().max(0.0) as usize).min(grid.n[a] - 1)
-            });
-            labels[grid.index(x, y, z)]
+            vote(c, &labels, &outside, &grid)
         })
         .collect();
+    let tri_labels = smooth(&tris, tri_labels);
 
     let cells = (grid.step as f64).powi(3);
     let mut parts = vec![
@@ -458,6 +462,102 @@ fn spread(labels: &mut [u32], grid: &Grid) {
     }
 }
 
+/// The part the inside grid points within `VOTE_REACH` of `p` vote for, each with
+/// a Gaussian weight of its distance; the nearest labelled point when none is inside.
+fn vote(p: Vec3, labels: &[u32], outside: &[bool], grid: &Grid) -> u32 {
+    let at = [0, 1, 2].map(|a| (p[a] - grid.origin[a]) / grid.step);
+    let reach = VOTE_REACH.ceil() as isize;
+    let sigma2 = 2.0 * (VOTE_REACH / 2.0) * (VOTE_REACH / 2.0);
+    let mut votes: Vec<(u32, f32)> = Vec::with_capacity(4);
+    let mut nearest = (f32::INFINITY, NONE);
+    let base = at.map(|c| c.round() as isize);
+    for dz in -reach..=reach {
+        for dy in -reach..=reach {
+            for dx in -reach..=reach {
+                let q = [base[0] + dx, base[1] + dy, base[2] + dz];
+                if (0..3).any(|a| q[a] < 0 || q[a] >= grid.n[a] as isize) {
+                    continue;
+                }
+                let i = grid.index(q[0] as usize, q[1] as usize, q[2] as usize);
+                let l = labels[i];
+                if l == NONE {
+                    continue;
+                }
+                let d2: f32 = (0..3).map(|a| (q[a] as f32 - at[a]).powi(2)).sum();
+                if d2 < nearest.0 {
+                    nearest = (d2, l);
+                }
+                if outside[i] || d2 > VOTE_REACH * VOTE_REACH {
+                    continue;
+                }
+                let w = (-d2 / sigma2).exp();
+                match votes.iter_mut().find(|(label, _)| *label == l) {
+                    Some((_, weight)) => *weight += w,
+                    None => votes.push((l, w)),
+                }
+            }
+        }
+    }
+    votes
+        .into_iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
+        .map_or(nearest.1, |(l, _)| l)
+}
+
+/// Clears stray specks on the surface: a few times over, each triangle takes the
+/// part most of the triangles around it (sharing a corner) have.
+fn smooth(tris: &[Triangle], mut labels: Vec<u32>) -> Vec<u32> {
+    // Weld the corners that coincide, so triangles know their neighbours.
+    let mut ids: std::collections::HashMap<[i64; 3], u32> = std::collections::HashMap::new();
+    let corners: Vec<[u32; 3]> = tris
+        .iter()
+        .map(|t| {
+            t.map(|v| {
+                let key = v.map(|c| (c as f64 * 1e4).round() as i64);
+                let next = ids.len() as u32;
+                *ids.entry(key).or_insert(next)
+            })
+        })
+        .collect();
+    let mut around: Vec<Vec<u32>> = vec![Vec::new(); ids.len()];
+    for (t, c) in corners.iter().enumerate() {
+        for &v in c {
+            around[v as usize].push(t as u32);
+        }
+    }
+
+    for _ in 0..SPECK_ROUNDS {
+        let next: Vec<u32> = (0..tris.len())
+            .into_par_iter()
+            .map(|t| {
+                let own = labels[t];
+                let mut votes: Vec<(u32, u32)> = Vec::with_capacity(8);
+                for &v in &corners[t] {
+                    for &n in &around[v as usize] {
+                        let l = labels[n as usize];
+                        match votes.iter_mut().find(|(label, _)| *label == l) {
+                            Some((_, count)) => *count += 1,
+                            None => votes.push((l, 1)),
+                        }
+                    }
+                }
+                // Ties keep the triangle's own part, so borders do not wander.
+                let own_votes = votes.iter().find(|(l, _)| *l == own).map_or(0, |v| v.1);
+                votes
+                    .into_iter()
+                    .filter(|&(_, count)| count > own_votes)
+                    .max_by_key(|&(l, count)| (count, std::cmp::Reverse(l)))
+                    .map_or(own, |(l, _)| l)
+            })
+            .collect();
+        if next == labels {
+            break;
+        }
+        labels = next;
+    }
+    labels
+}
+
 /// Union-find over grid points or parts.
 struct Sets {
     parent: Vec<u32>,
@@ -499,7 +599,7 @@ impl Sets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mesh::{Mesh, Vec3};
+    use crate::mesh::Mesh;
 
     fn cube(m: &mut Mesh, min: Vec3, max: Vec3) {
         let corner = |i: usize| [0, 1, 2].map(|a| if i >> a & 1 == 1 { max[a] } else { min[a] });
@@ -563,6 +663,24 @@ mod tests {
         let s = segment(&m, 0.0);
         assert_eq!(s.parts.len(), 2, "{:?}", s.parts);
         assert_eq!(s.parts[0].triangles + s.parts[1].triangles, 24);
+    }
+
+    #[test]
+    fn smoothing_removes_specks_and_keeps_borders() {
+        // A strip of 20 quads along x: the left half part 0, the right half part 1,
+        // with one stray triangle of part 1 on the left.
+        let mut tris: Vec<Triangle> = Vec::new();
+        for i in 0..20 {
+            let (x0, x1) = (i as f32, i as f32 + 1.0);
+            tris.push([[x0, 0.0, 0.0], [x1, 0.0, 0.0], [x1, 1.0, 0.0]]);
+            tris.push([[x0, 0.0, 0.0], [x1, 1.0, 0.0], [x0, 1.0, 0.0]]);
+        }
+        let mut labels: Vec<u32> = (0..40).map(|t| if t < 20 { 0 } else { 1 }).collect();
+        labels[6] = 1;
+        let smoothed = smooth(&tris, labels);
+        assert_eq!(smoothed[6], 0);
+        assert!(smoothed[..18].iter().all(|&l| l == 0), "{smoothed:?}");
+        assert!(smoothed[22..].iter().all(|&l| l == 1), "{smoothed:?}");
     }
 
     #[test]

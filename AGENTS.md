@@ -54,7 +54,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
   - `segment.rs` segmentation preview (Segment action): local thickness of the inside
     (largest inscribed ball, from an exact distance transform), parts grown from the
     thickest points while alike to their part's peak (`sensitivity`), small parts
-    merged; each triangle takes the part of its nearest grid point. Served as
+    merged; each triangle takes the part the inside points around it vote for,
+    Gaussian-weighted so borders are smooth, then a majority filter clears specks. Served as
     `segment/{id}/{sensitivity}` (one `u16` per triangle, parts in `x-parts`); view
     only, never written to a file.
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
