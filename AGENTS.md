@@ -70,9 +70,10 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     never slows down startup. The layer preview (`LayerSlider.svelte`, on the scene)
     only clips the model at a height and fills the section through stencil parity,
     which does not depend on winding; it is not slicing. Floating actions on the scene
-    (`ViewerTools.svelte`: Model, Hollow) pick what `ViewerPanel.svelte` shows: the
-    scale and hollowing previews (`ModelScene.setScale`, `setHollow`; view only: the
-    file is never changed), the layer and the viewer settings
+    (`ViewerTools.svelte`: Model, Hollow, Fill Cavity) pick what `ViewerPanel.svelte`
+    shows: the scale and hollowing previews (`ModelScene.setScale`, `setHollow`,
+    `setFilled` drops a filled cavity's run of triangles; view only: the file is never
+    changed), the layer and the viewer settings
     (`src/lib/viewerSettings.ts`).
 
 ## Design rules worth knowing

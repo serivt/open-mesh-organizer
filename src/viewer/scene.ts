@@ -34,6 +34,10 @@ export class ModelScene {
   private cap: THREE.Mesh;
   /** Inner wall of the hollowing preview, inside the model. */
   private hollow: THREE.Mesh | null = null;
+  /** The whole inner wall as received and its triangles per cavity, to rebuild it when cavities are filled. */
+  private hollowData: { data: MeshData; cavities: number[] } | null = null;
+  /** Cavities filled back to solid, by index. */
+  private filled = new Set<number>();
   /** The model see-through, with each cavity of the hollowing in its color. */
   private xray = false;
   /** Called with the height of the model above the bed whenever it is placed. */
@@ -177,14 +181,27 @@ export class ModelScene {
    * coordinates like the model; null removes it. The layer preview shows the walls.
    */
   setHollow(data: MeshData | null, cavities: number[] = []) {
+    this.hollowData = data && data.triangles > 0 ? { data, cavities } : null;
+    this.filled = new Set();
+    this.buildHollow();
+  }
+
+  /** Fills the cavities of the hollowing at `indices` back to solid; the rest stay hollow. */
+  setFilled(indices: number[]) {
+    this.filled = new Set(indices);
+    this.buildHollow();
+  }
+
+  private buildHollow() {
     if (this.hollow) {
       this.model?.remove(this.hollow);
       disposeMesh(this.hollow);
       this.hollow = null;
     }
-    if (data && data.triangles > 0 && this.model) {
-      this.hollow = meshOf(data, HOLLOW_COLOR, this.clip);
-      this.hollow.geometry.setAttribute('color', cavityColors(data.triangles, cavities));
+    const kept = this.hollowData && this.model ? openCavities(this.hollowData, this.filled) : null;
+    if (kept && kept.data.triangles > 0 && this.model) {
+      this.hollow = meshOf(kept.data, HOLLOW_COLOR, this.clip);
+      this.hollow.geometry.setAttribute('color', cavityColors(kept.data.triangles, kept.runs));
       for (const pass of this.hollow.children) pass.visible = this.cap.visible;
       this.model.add(this.hollow);
     }
@@ -249,6 +266,7 @@ export class ModelScene {
       for (const child of this.model.children as THREE.Mesh[]) disposeMesh(child);
       this.model = null;
       this.hollow = null;
+      this.hollowData = null;
       this.supports = [];
     }
     if (this.bed) {
@@ -285,13 +303,47 @@ const HOLLOW_COLOR = 0xd9a066;
 /** Color of the cavity `index` of a hollowing; the panel lists them alike. */
 export const cavityColor = (index: number) => `hsl(${Math.round((index * 137.508 + 20) % 360)}, 80%, 58%)`;
 
-/** Per-vertex colors: each cavity's run of `cavities` triangles in its color. */
-function cavityColors(triangles: number, cavities: number[]): THREE.BufferAttribute {
+/** A run of triangles of one cavity. */
+type Run = { cavity: number; triangles: number };
+
+/**
+ * The inner wall without the filled cavities, and the runs of triangles left. Each
+ * cavity is a closed surface of its own, so dropping one leaves the rest intact.
+ */
+function openCavities(
+  { data, cavities }: { data: MeshData; cavities: number[] },
+  filled: Set<number>,
+): { data: MeshData; runs: Run[] } {
+  if (filled.size === 0) {
+    return { data, runs: cavities.map((triangles, cavity) => ({ cavity, triangles })) };
+  }
+  const runs: Run[] = [];
+  const parts: Float32Array[] = [];
+  let start = 0;
+  cavities.forEach((triangles, cavity) => {
+    if (!filled.has(cavity)) {
+      runs.push({ cavity, triangles });
+      parts.push(data.positions.subarray(start * 9, (start + triangles) * 9));
+    }
+    start += triangles;
+  });
+  const total = runs.reduce((n, r) => n + r.triangles, 0);
+  const positions = new Float32Array(total * 9);
+  let offset = 0;
+  for (const part of parts) {
+    positions.set(part, offset);
+    offset += part.length;
+  }
+  return { data: { ...data, triangles: total, positions }, runs };
+}
+
+/** Per-vertex colors: each run of triangles in the color of its cavity. */
+function cavityColors(triangles: number, runs: Run[]): THREE.BufferAttribute {
   const colors = new Float32Array(triangles * 9).fill(1);
   const color = new THREE.Color();
   let start = 0;
-  cavities.forEach((count, i) => {
-    color.set(cavityColor(i));
+  runs.forEach(({ cavity, triangles: count }) => {
+    color.set(cavityColor(cavity));
     const end = Math.min(triangles, start + count) * 3;
     for (let v = start * 3; v < end; v++) {
       colors[v * 3] = color.r;

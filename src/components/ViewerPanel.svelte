@@ -36,6 +36,10 @@
     /** The model see-through with its cavities in color. */
     showCavities: boolean;
     oncavities: (show: boolean) => void;
+    /** Cavities filled back to solid, by index. */
+    filled: number[];
+    onfill: (indices: number[]) => void;
+    onunfill: () => void;
     onhollowwall: (value: number) => void;
     onapply: () => void;
     onremove: () => void;
@@ -64,6 +68,9 @@
     hollowResult,
     showCavities,
     oncavities,
+    filled,
+    onfill,
+    onunfill,
     onhollowwall,
     onapply,
     onremove,
@@ -98,6 +105,21 @@
     { name: 'Y', color: '#5bb86a' },
     { name: 'Z', color: '#5a8ee0' },
   ];
+
+  /** Cavities still hollow, with their index in the hollowing (and so their color). */
+  const openCavities = $derived(
+    (hollowResult?.cavities ?? []).map((c, index) => ({ ...c, index })).filter((c) => !filled.includes(c.index)),
+  );
+  const openVolume = $derived(openCavities.reduce((n, c) => n + c.volume, 0));
+  /** Cavities ticked to fill; every open one by default. */
+  let checked = $state<number[]>([]);
+  $effect(() => {
+    checked = openCavities.map((c) => c.index);
+  });
+
+  function toggleChecked(index: number, on: boolean) {
+    checked = on ? [...checked, index] : checked.filter((i) => i !== index);
+  }
 
   const z = $derived(layer === null ? height : Math.min(layer * layerHeight, height));
   const scaled = $derived(scale.some((f) => f !== 1));
@@ -261,7 +283,7 @@
           </span>
         </label>
       </section>
-    {:else}
+    {:else if tool === 'hollow'}
       <section>
         <h4>Hollow</h4>
         <label class="row">
@@ -302,38 +324,94 @@
               <dt>Volume</dt>
               <dd>{ml(hollowResult.volume)} ml</dd>
               <dt>Hollowed</dt>
-              <dd>{ml(hollowResult.volume - hollowResult.cavity)} ml</dd>
+              <dd>{ml(hollowResult.volume - openVolume)} ml</dd>
               <dt>Saved</dt>
-              <dd>{Math.round((hollowResult.cavity / hollowResult.volume) * 100)}%</dd>
+              <dd>{Math.round((openVolume / hollowResult.volume) * 100)}%</dd>
             </dl>
             <p class="note">Move the layer slider to see the walls.</p>
 
-          <div class="heading cavities-heading">
-            <h4>Cavities ({hollowResult.cavities.length})</h4>
-            <button
-              class="toggle"
-              class:on={showCavities}
-              onclick={() => oncavities(!showCavities)}
-              aria-pressed={showCavities}
-              title="See through the model to the cavities"
-            >
-              {showCavities ? 'Hide' : 'Show'}
-            </button>
-          </div>
-          <ul class="cavities">
-            {#each hollowResult.cavities as cavity, i (i)}
-              <li>
-                <span class="swatch" style:background={cavityColor(i)}></span>
-                <span>Cavity {i + 1}</span>
-                <span class="amount">{ml(cavity.volume)} ml</span>
-              </li>
-            {/each}
-          </ul>
-          <p class="note">Each closed cavity traps liquid resin: it needs a drain hole to empty it.</p>
+            {#if openCavities.length > 0}
+              <div class="heading cavities-heading">
+                <h4>Cavities ({openCavities.length})</h4>
+                <button
+                  class="toggle"
+                  class:on={showCavities}
+                  onclick={() => oncavities(!showCavities)}
+                  aria-pressed={showCavities}
+                  title="See through the model to the cavities"
+                >
+                  {showCavities ? 'Hide' : 'Show'}
+                </button>
+              </div>
+              <ul class="cavities">
+                {#each openCavities as cavity (cavity.index)}
+                  <li>
+                    <span class="swatch" style:background={cavityColor(cavity.index)}></span>
+                    <span>Cavity {cavity.index + 1}</span>
+                    <span class="amount">{ml(cavity.volume)} ml</span>
+                  </li>
+                {/each}
+              </ul>
+              <p class="note">Each closed cavity traps liquid resin: it needs a drain hole to empty it.</p>
+            {:else}
+              <p class="note">Every cavity is filled: the model is solid again.</p>
+            {/if}
           {:else}
             <p class="note">The walls fill the whole model: nothing to hollow.</p>
           {/if}
           <button onclick={onremove} title="Show the model solid again">Remove</button>
+        {/if}
+        <p class="note">Only the view changes; the file stays as it is.</p>
+      </section>
+    {:else}
+      <section>
+        <h4>Fill Cavity</h4>
+        {#if hollowBusy}
+          <p class="note">Hollowing…</p>
+        {:else if openCavities.length === 0}
+          <p class="note empty">
+            {hollowApplied === null
+              ? 'No cavities: nothing to fill. Hollow the model first.'
+              : 'No cavities left: nothing to fill.'}
+          </p>
+        {:else}
+          <label class="check all">
+            <input
+              type="checkbox"
+              checked={checked.length === openCavities.length}
+              indeterminate={checked.length > 0 && checked.length < openCavities.length}
+              onchange={(e) => (checked = e.currentTarget.checked ? openCavities.map((c) => c.index) : [])}
+            />
+            <span>All cavities</span>
+          </label>
+          <ul class="cavities">
+            {#each openCavities as cavity (cavity.index)}
+              <li>
+                <label class="check">
+                  <input
+                    type="checkbox"
+                    checked={checked.includes(cavity.index)}
+                    onchange={(e) => toggleChecked(cavity.index, e.currentTarget.checked)}
+                  />
+                  <span class="swatch" style:background={cavityColor(cavity.index)}></span>
+                  <span>Cavity {cavity.index + 1}</span>
+                  <span class="amount">{ml(cavity.volume)} ml</span>
+                </label>
+              </li>
+            {/each}
+          </ul>
+          <button
+            class="primary"
+            onclick={() => onfill(checked)}
+            disabled={checked.length === 0}
+            title="Make the ticked cavities solid again"
+          >
+            Fill{checked.length > 0 ? ` (${checked.length})` : ''}
+          </button>
+        {/if}
+        {#if filled.length > 0}
+          <p class="note">{filled.length} {filled.length === 1 ? 'cavity' : 'cavities'} filled.</p>
+          <button onclick={onunfill} title="Hollow the filled cavities again">Restore filled</button>
         {/if}
         <p class="note">Only the view changes; the file stays as it is.</p>
       </section>
@@ -499,6 +577,28 @@
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    cursor: pointer;
+  }
+
+  .check input {
+    margin: 0;
+  }
+
+  .check.all {
+    color: var(--muted);
+  }
+
+  .empty {
+    padding: 8px;
+    border: 1px dashed var(--border);
+    border-radius: 6px;
   }
 
   .swatch {

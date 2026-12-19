@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type Tool = 'model' | 'hollow';
+  export type Tool = 'model' | 'hollow' | 'fill';
 </script>
 
 <script lang="ts">
@@ -42,6 +42,20 @@
       <ellipse cx="12" cy="6" rx="4" ry="1.2" />
     </svg>
     <span>Hollow</span>
+  </button>
+  <button
+    class:active={tool === 'fill'}
+    onclick={() => ontool('fill')}
+    disabled={!canHollow}
+    aria-pressed={tool === 'fill'}
+    title={canHollow ? 'Fill cavities of the hollowing back to solid' : 'Show a single part to fill its cavities'}
+  >
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <path d="M5 10l7-7 7 7-7 7-7-7z" />
+      <path d="M5 10h14" />
+      <path d="M19.5 14.5c0 0-1.5 2-1.5 3a1.5 1.5 0 003 0c0-1-1.5-3-1.5-3z" />
+    </svg>
+    <span>Fill Cavity</span>
   </button>
 </div>
 

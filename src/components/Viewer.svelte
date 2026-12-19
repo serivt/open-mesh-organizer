@@ -69,6 +69,8 @@
   let hollowResult = $state.raw<HollowResult | null>(null);
   /** The model see-through with its cavities in color, while the Hollow action is picked. */
   let showCavities = $state(true);
+  /** Cavities of the hollowing filled back to solid, by index. */
+  let filled = $state.raw<number[]>([]);
   const hollowWall = $derived(settings.hollowWall);
 
   const group = $derived(current.group);
@@ -165,8 +167,14 @@
   $effect(() => saveViewerSettings(settings));
 
   $effect(() => {
+    const indices = filled;
+    untrack(() => scene)?.setFilled(indices);
+  });
+
+  $effect(() => {
     // Only in the Hollow action, and while there are cavities to show.
-    const on = showCavities && tool === 'hollow' && !together && (hollowResult?.cavities.length ?? 0) > 0;
+    const open = (hollowResult?.cavities.length ?? 0) - filled.length;
+    const on = showCavities && (tool === 'hollow' || tool === 'fill') && !together && open > 0;
     untrack(() => scene)?.setCavitiesVisible(on);
   });
 
@@ -203,6 +211,7 @@
           cavities.map((c) => c.triangles),
         );
         hollowResult = { volume, cavity, cavities };
+        filled = [];
         if (sweepNext && cavity > 0) sweep();
         sweepNext = false;
       })
@@ -250,6 +259,7 @@
     scale = [1, 1, 1];
     hollowApplied = null;
     showCavities = true;
+    filled = [];
     const loaded = list.map(() => 0);
     const totals: (number | null)[] = list.map(() => null);
     const report = () => {
@@ -432,6 +442,9 @@
       {hollowResult}
       {showCavities}
       oncavities={(on) => (showCavities = on)}
+      {filled}
+      onfill={(indices) => (filled = [...filled, ...indices])}
+      onunfill={() => (filled = [])}
       onhollowwall={(value) => (settings = { ...settings, hollowWall: value })}
       onapply={() => {
         sweepNext = true;
@@ -440,6 +453,7 @@
       onremove={() => {
         hollowApplied = null;
         showCavities = true;
+        filled = [];
       }}
       width={settings.panelWidth}
       onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}
