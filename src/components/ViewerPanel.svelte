@@ -173,7 +173,7 @@
 
 <style>
   .info {
-    width: 210px;
+    width: 240px;
     flex: none;
     display: flex;
     flex-direction: column;
