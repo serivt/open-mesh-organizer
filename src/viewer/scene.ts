@@ -41,6 +41,12 @@ export class ModelScene {
   private hollowData: { data: MeshData; cavities: number[] } | null = null;
   /** Cavities filled back to solid, by index. */
   private filled = new Set<number>();
+  /**
+   * The model's own cavity walls (it was saved hollow), runs of its triangles, and
+   * its positions as loaded, kept while the walls of filled cavities are folded away.
+   */
+  private existing: { start: number; count: number }[] | null = null;
+  private bodyPositions: Float32Array | null = null;
   /** Runs of triangles of the cavities on screen, in the order of the inner wall. */
   private runs: Run[] = [];
   /** Cavities picked to fill; the others are dimmed. Null when not picking. */
@@ -473,6 +479,35 @@ export class ModelScene {
   setFilled(indices: number[]) {
     this.filled = new Set(indices);
     this.buildHollow();
+    this.foldFilledWalls();
+  }
+
+  /**
+   * Tells which of the model's triangles are the walls of cavities it already has
+   * (runs, in the order of `setHollow`'s cavities), so filling one folds its wall
+   * away in the model too; null when it has none.
+   */
+  setExistingCavities(runs: { start: number; count: number }[] | null) {
+    this.existing = runs;
+    this.foldFilledWalls();
+  }
+
+  /** Folds each filled cavity's wall of the model into a point; the rest as loaded. */
+  private foldFilledWalls() {
+    const attribute = this.body?.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!attribute) return;
+    const positions = attribute.array as Float32Array;
+    if (this.bodyPositions) positions.set(this.bodyPositions);
+    else if (!this.existing) return;
+    this.bodyPositions ??= positions.slice();
+    (this.existing ?? []).forEach((run, cavity) => {
+      if (!this.filled.has(cavity)) return;
+      for (let t = run.start; t < run.start + run.count; t++) {
+        for (let c = 3; c < 9; c++) positions[t * 9 + c] = positions[t * 9 + (c % 3)];
+      }
+    });
+    attribute.needsUpdate = true;
+    this.requestRender();
   }
 
   private buildHollow() {
@@ -1365,6 +1400,8 @@ export class ModelScene {
       this.hollow = null;
       this.hollowData = null;
       this.body = null;
+      this.existing = null;
+      this.bodyPositions = null;
       this.supports = [];
     }
     if (this.bed) {

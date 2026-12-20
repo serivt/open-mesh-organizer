@@ -448,6 +448,11 @@ fn trash_models(state: State<AppState>, ids: Vec<i64>) -> CmdResult<usize> {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             format!("cannot move {name} to the trash ({done} moved): {e}")
         })?;
+        // The notes the app saved beside it go along.
+        let notes = omo_core::sidecar::path_for(&path);
+        if notes.is_file() {
+            let _ = trash_file(&notes);
+        }
         state.db.lock().map_err(err)?.file_trashed(*id).map_err(err)?;
     }
     Ok(ids.len())
@@ -468,11 +473,22 @@ fn trash_file(path: &Path) -> Result<(), trash::Error> {
 /// The viewer's changes to save, in the file's coordinates (`omo_core::export::Edits`).
 #[derive(Deserialize)]
 struct SaveEdits {
+    /// Cavities the model already has, from its notes, and whether each was filled.
+    #[serde(default)]
+    cavities: Vec<SaveCavity>,
     repaired: bool,
     hollow: Option<SaveHollow>,
     holes: Vec<SaveHole>,
     scale: [f32; 3],
     rotation: [f32; 3],
+}
+
+#[derive(Deserialize)]
+struct SaveCavity {
+    volume: f64,
+    start: u32,
+    count: u32,
+    filled: bool,
 }
 
 #[derive(Deserialize)]
@@ -553,6 +569,18 @@ fn save_model(
         });
     }
     let edits = omo_core::export::Edits {
+        cavities: edits
+            .cavities
+            .into_iter()
+            .map(|c| {
+                let note = omo_core::sidecar::CavityNote {
+                    volume: c.volume,
+                    start: c.start,
+                    count: c.count,
+                };
+                (note, c.filled)
+            })
+            .collect(),
         repaired: edits.repaired,
         hollow: edits.hollow.map(|h| omo_core::export::Hollowing {
             wall: h.wall,
@@ -574,14 +602,18 @@ fn save_model(
     let data = location
         .read()
         .map_err(|e| format!("cannot read the model: {e}"))?;
-    let (mesh, failed_holes) =
+    let saved =
         wire::with_model(location.format, &data, |m| omo_core::export::apply(m, &edits)).map_err(err)?;
     let bytes = match format {
-        Some(Format::ThreeMf) => omo_core::export::write_3mf(&mesh),
-        Some(Format::Obj) => omo_core::export::write_obj(&mesh),
-        _ => omo_core::export::write_stl(&mesh),
+        Some(Format::ThreeMf) => omo_core::export::write_3mf(&saved.mesh),
+        Some(Format::Obj) => omo_core::export::write_obj(&saved.mesh),
+        _ => omo_core::export::write_stl(&saved.mesh),
     };
     omo_core::files::save(&target, &bytes)?;
+    // What was done, beside it, so the app knows its cavities when it opens it again.
+    let notes = omo_core::sidecar::write(&saved.notes, &bytes);
+    omo_core::files::save(&omo_core::sidecar::path_for(&target), notes.as_bytes())?;
+    let failed_holes = saved.failed;
     let name = target
         .file_name()
         .and_then(|n| n.to_str())
@@ -609,7 +641,8 @@ fn rescan(state: State<AppState>) {
 /// for the volumes of parts painted by hand, `split/{file id}` (POST, labels in
 /// the body) for the caps that close the cuts between parts, `repair/{file id}`
 /// for the check of shells, holes and bad triangles and `repair-fix/{file id}` for
-/// the model repaired in the view.
+/// the model repaired in the view and `cavities/{file id}` for the cavities the app
+/// hollowed out of a model it saved.
 fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     let response = if let Some(hash) = path.strip_prefix("/thumb/") {
@@ -644,6 +677,8 @@ fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
         repair(&state, id)
     } else if let Some(id) = path.strip_prefix("/repair-fix/") {
         repair_fix(&state, id)
+    } else if let Some(id) = path.strip_prefix("/cavities/") {
+        cavities(&state, id)
     } else {
         status(StatusCode::NOT_FOUND, "")
     };
@@ -997,6 +1032,49 @@ fn repair(state: &AppState, id: &str) -> tauri::http::Result<Response<Vec<u8>>> 
         }
         Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
     }
+}
+
+/// The cavities the app hollowed out of a model when it saved it, from the notes
+/// beside it (`omo_core::sidecar`), if they still belong to the model. Each goes in
+/// `x-cavities` as `volume:start:count` (mm³; a run of triangles in the order of
+/// `mesh/{file id}`), largest first, and the wall thickness in `x-wall`; the body is
+/// empty. No notes, no cavities.
+fn cavities(state: &AppState, id: &str) -> tauri::http::Result<Response<Vec<u8>>> {
+    let Ok(id) = id.parse::<i64>() else {
+        return status(StatusCode::NOT_FOUND, "");
+    };
+    let location = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.file_location(id).ok().flatten());
+    let Some(location) = location else {
+        return status(StatusCode::NOT_FOUND, "model not found");
+    };
+    // Models inside archives are never saved by the app.
+    let notes = if location.entry.is_none() {
+        std::fs::read_to_string(omo_core::sidecar::path_for(&location.path))
+            .ok()
+            .and_then(|text| {
+                let data = location.read().ok()?;
+                omo_core::sidecar::read(&text, &data)
+            })
+    } else {
+        None
+    }
+    .unwrap_or_default();
+    let list: Vec<String> = notes
+        .cavities
+        .iter()
+        .map(|c| format!("{:.1}:{}:{}", c.volume, c.start, c.count))
+        .collect();
+    Response::builder()
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("x-cavities", list.join(","))
+        .header("x-wall", notes.wall.map(|w| w.to_string()).unwrap_or_default())
+        // Lets the page read them across origins.
+        .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "x-cavities, x-wall")
+        .body(Vec::new())
 }
 
 /// The model repaired for the view (`omo_core::repair::fix`), as `mesh/{file id}`

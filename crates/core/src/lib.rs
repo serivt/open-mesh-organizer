@@ -11,6 +11,7 @@ pub mod render;
 pub mod repair;
 pub mod scan;
 pub mod segment;
+pub mod sidecar;
 pub mod split;
 pub mod thumbs;
 mod voxel;

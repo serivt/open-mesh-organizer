@@ -32,6 +32,11 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
         return Err(format!("\"{new_name}\" already exists in this folder"));
     }
     fs::rename(path, &target).map_err(|e| format!("cannot rename: {e}"))?;
+    // The notes beside it follow; without them it is just a model the app did not save.
+    let notes = crate::sidecar::path_for(path);
+    if notes.is_file() {
+        let _ = fs::rename(&notes, crate::sidecar::path_for(&target));
+    }
     Ok(target)
 }
 
@@ -123,6 +128,18 @@ mod tests {
         assert_eq!(new, dir.join("Benchy v2.STL"));
         assert!(!old.exists());
         assert_eq!(fs::read_to_string(&new).unwrap(), "x");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notes_follow_a_renamed_model() {
+        let dir = temp_dir("notes");
+        let old = dir.join("a.stl");
+        fs::write(&old, "x").unwrap();
+        fs::write(dir.join("a.stl.omt"), "omt 1").unwrap();
+        rename(&old, "b.stl").unwrap();
+        assert!(dir.join("b.stl.omt").is_file());
+        assert!(!dir.join("a.stl.omt").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

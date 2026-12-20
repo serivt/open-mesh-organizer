@@ -34,6 +34,8 @@
     hollowWall: number;
     /** Wall thickness applied, in mm, or null while solid. */
     hollowApplied: number | null;
+    /** Cavities the app hollowed when it saved the model, shown until a hollowing is applied. */
+    hollowExisting: { count: number; wall: number | null } | null;
     hollowBusy: boolean;
     hollowError: string | null;
     hollowResult: HollowResult | null;
@@ -162,6 +164,7 @@
     canHollow,
     hollowWall,
     hollowApplied,
+    hollowExisting,
     hollowBusy,
     hollowError,
     hollowResult,
@@ -737,6 +740,15 @@
         >
           {hollowBusy ? 'Hollowing…' : 'Apply'}
         </button>
+        {#if hollowExisting && !hollowBusy}
+          <p class="note">
+            Already hollow: {hollowExisting.count}
+            {hollowExisting.count === 1 ? 'cavity' : 'cavities'} saved by the app{hollowExisting.wall
+              ? ` with ${hollowExisting.wall} mm walls`
+              : ''}. Fill Cavity and Drill Holes work on {hollowExisting.count === 1 ? 'it' : 'them'}; Apply hollows the
+            model anew.
+          </p>
+        {/if}
         {#if hollowError}
           <p class="note error">{hollowError}</p>
         {:else if hollowApplied !== null && hollowResult && !hollowBusy}

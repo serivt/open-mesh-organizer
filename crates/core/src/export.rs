@@ -3,6 +3,11 @@
 //! cavities, scaled and turned, then rested on the bed as the viewer shows it. And
 //! the writers for the formats it can be saved as: binary STL, OBJ and 3MF.
 //!
+//! The walls of the cavities are written last, one cavity after another, and their
+//! runs go in the notes saved beside the model (`sidecar`), so the app knows them
+//! when the model is opened again. Cavities it already had (from those notes) are
+//! kept unless filled or hollowed anew, and repairing leaves them alone.
+//!
 //! A hole is cut by removing the triangles whose centre lies inside its cylinder,
 //! which leaves one ragged loop on the outside and one on the cavity wall, and
 //! joining the two loops with a strip of triangles, matched by their angle around
@@ -17,8 +22,11 @@ use crate::segment::Surface;
 /// What to change, as the viewer shows it.
 #[derive(Debug, Clone, Default)]
 pub struct Edits {
+    /// Cavities the model already has, from its notes, and whether each was filled.
+    pub cavities: Vec<(crate::sidecar::CavityNote, bool)>,
     /// Start from the model as the Repair action repairs it.
     pub repaired: bool,
+    /// Hollowed anew; the cavities it already had go.
     pub hollow: Option<Hollowing>,
     /// Drain holes, in the file's coordinates.
     pub holes: Vec<Hole>,
@@ -46,47 +54,112 @@ pub struct Hole {
     pub diameter: f32,
 }
 
+/// The saved model, its notes (without the hash, which the written bytes give) and
+/// how many holes could not be cut.
+pub struct Saved {
+    pub mesh: Mesh,
+    pub notes: crate::sidecar::Notes,
+    pub failed: usize,
+}
+
 /// How far a hole reaches back outside the surface, to take the triangles around
 /// its mouth on a curved surface (mm, as the viewer's lip).
 const LIP: f32 = 0.3;
 
-/// The changed model, and how many holes could not be cut.
-pub fn apply(src: &dyn TriangleSource, edits: &Edits) -> (Mesh, usize) {
-    let base = if edits.repaired {
-        crate::repair::fix(src).0
-    } else {
-        let mut mesh = Mesh::default();
-        src.for_each_triangle(&mut |t| mesh.push(t));
-        mesh
+/// Not a cavity's wall, in the tags kept beside the triangles; cavity `k` is `k + 1`.
+const SOLID: u32 = 0;
+
+pub fn apply(src: &dyn TriangleSource, edits: &Edits) -> Saved {
+    let mut all: Vec<Triangle> = Vec::with_capacity(src.triangle_count());
+    src.for_each_triangle(&mut |t| all.push(*t));
+    // The model's own surface, and the walls of the cavities it had.
+    let mut owner = vec![usize::MAX; all.len()];
+    for (k, (cavity, _)) in edits.cavities.iter().enumerate() {
+        let end = (cavity.start + cavity.count).min(all.len() as u32);
+        for t in cavity.start..end {
+            owner[t as usize] = k;
+        }
+    }
+    let mut outer = Mesh::default();
+    for (t, tri) in all.iter().enumerate() {
+        if owner[t] == usize::MAX {
+            outer.push(tri);
+        }
+    }
+    if edits.repaired {
+        outer = crate::repair::fix(&outer).0;
+    }
+    let mut tris = triangles(&outer);
+    let mut tags = vec![SOLID; tris.len()];
+    let mut volumes: Vec<f64> = Vec::new();
+    let mut walls_of = |walls: &[Triangle], volume: f64, tris: &mut Vec<Triangle>, tags: &mut Vec<u32>| {
+        volumes.push(volume);
+        let tag = volumes.len() as u32;
+        tris.extend_from_slice(walls);
+        tags.resize(tris.len(), tag);
     };
-    let mut tris: Vec<Triangle> = triangles(&base);
+    let scaled = edits.scale.iter().map(|&s| s.abs() as f64).product::<f64>();
     if let Some(hollowing) = &edits.hollow {
-        let hollowed = crate::hollow::hollow(&base, hollowing.wall, edits.scale);
-        let mut start = 0;
+        let hollowed = crate::hollow::hollow(&outer, hollowing.wall, edits.scale);
         let inner = triangles(&hollowed.inner);
-        let mut walls = Vec::new();
+        let mut start = 0;
         for (i, cavity) in hollowed.cavities.iter().enumerate() {
             if !hollowing.filled.contains(&i) {
-                walls.extend_from_slice(&inner[start..start + cavity.triangles]);
+                let walls = tidy(&inner[start..start + cavity.triangles]);
+                // Where tidying took out a sliver, the wall closes again.
+                let mut closed = crate::repair::patches(&walls);
+                closed.extend(walls);
+                walls_of(&closed, cavity.volume, &mut tris, &mut tags);
             }
             start += cavity.triangles;
         }
-        let walls = tidy(&walls);
-        // Where tidying took out a sliver, the wall closes again.
-        tris.extend(crate::repair::patches(&walls));
-        tris.extend(walls);
+    } else {
+        for (k, (cavity, filled)) in edits.cavities.iter().enumerate() {
+            if !filled {
+                let walls: Vec<Triangle> = (0..all.len())
+                    .filter(|&t| owner[t] == k)
+                    .map(|t| all[t])
+                    .collect();
+                walls_of(&walls, cavity.volume * scaled, &mut tris, &mut tags);
+            }
+        }
     }
     let failed = if edits.holes.is_empty() {
         0
     } else {
-        cut_holes(&mut tris, &edits.holes)
+        cut_holes(&mut tris, &mut tags, &edits.holes)
     };
     place(&mut tris, edits.scale, edits.rotation);
+
+    // The model's own surface first, then each cavity's wall in a run.
+    let mut order: Vec<usize> = (0..tris.len()).collect();
+    order.sort_by_key(|&t| tags[t]);
     let mut mesh = Mesh::default();
-    for t in &tris {
-        mesh.push(t);
+    let mut notes = crate::sidecar::Notes {
+        wall: edits.hollow.as_ref().map(|h| h.wall),
+        cavities: Vec::new(),
+        holes: edits.holes.len() - failed,
+    };
+    let mut run_tag = SOLID;
+    for (i, &t) in order.iter().enumerate() {
+        mesh.push(&tris[t]);
+        let tag = tags[t];
+        if tag == SOLID {
+            continue;
+        }
+        if tag != run_tag {
+            run_tag = tag;
+            notes.cavities.push(crate::sidecar::CavityNote {
+                volume: volumes[tag as usize - 1],
+                start: i as u32,
+                count: 0,
+            });
+        }
+        if let Some(run) = notes.cavities.last_mut() {
+            run.count += 1;
+        }
     }
-    (mesh, failed)
+    Saved { mesh, notes, failed }
 }
 
 /// Corners closer than this (mm) are one: the cavity walls are traced through a
@@ -185,8 +258,9 @@ fn place(tris: &mut [Triangle], scale: Vec3, rotation: Vec3) {
     }
 }
 
-/// Cuts each hole through the model and its cavity wall; returns how many could not be.
-fn cut_holes(tris: &mut Vec<Triangle>, holes: &[Hole]) -> usize {
+/// Cuts each hole through the model and its cavity wall, keeping `tags` beside the
+/// triangles (the lining is the model's own); returns how many could not be cut.
+fn cut_holes(tris: &mut Vec<Triangle>, tags: &mut Vec<u32>, holes: &[Hole]) -> usize {
     let surface = Surface::weld(tris);
     let mut removed = vec![false; tris.len()];
     let mut strips: Vec<[u32; 3]> = Vec::new();
@@ -205,14 +279,18 @@ fn cut_holes(tris: &mut Vec<Triangle>, holes: &[Hole]) -> usize {
             None => failed += 1,
         }
     }
-    let mut kept: Vec<Triangle> = tris
-        .iter()
-        .zip(&removed)
-        .filter(|(_, r)| !**r)
-        .map(|(t, _)| *t)
-        .collect();
+    let mut kept = Vec::with_capacity(tris.len());
+    let mut kept_tags = Vec::with_capacity(tris.len());
+    for ((t, tag), r) in tris.iter().zip(tags.iter()).zip(&removed) {
+        if !r {
+            kept.push(*t);
+            kept_tags.push(*tag);
+        }
+    }
     kept.extend(strips.iter().map(|f| f.map(|v| surface.points[v as usize])));
+    kept_tags.resize(kept.len(), SOLID);
     *tris = kept;
+    *tags = kept_tags;
     failed
 }
 
@@ -612,7 +690,9 @@ mod tests {
             length: 2.5,
             diameter: 4.0,
         };
-        assert_eq!(cut_holes(&mut tris, &[hole]), 0);
+        let mut tags = vec![SOLID; tris.len()];
+        assert_eq!(cut_holes(&mut tris, &mut tags, &[hole]), 0);
+        assert_eq!(tags.len(), tris.len());
         assert_ne!(tris.len(), before);
         let mut cut = Mesh::default();
         for t in &tris {
@@ -632,6 +712,49 @@ mod tests {
     }
 
     #[test]
+    fn cavities_saved_come_back_from_the_notes_and_can_be_filled() {
+        let mut mesh = Mesh::default();
+        cube(&mut mesh, 0.0, 20.0, false);
+        let edits = Edits {
+            hollow: Some(Hollowing {
+                wall: 2.0,
+                filled: vec![],
+            }),
+            scale: [1.0; 3],
+            ..Default::default()
+        };
+        let saved = apply(&mesh, &edits);
+        assert_eq!(saved.notes.wall, Some(2.0));
+        assert_eq!(saved.notes.cavities.len(), 1);
+        let cavity = saved.notes.cavities[0];
+        let total = saved.mesh.positions.len() as u32 / 9;
+        // The wall is the last run of triangles.
+        assert_eq!(cavity.start + cavity.count, total);
+        assert!(cavity.volume > 3000.0, "{}", cavity.volume);
+
+        // Opened again, kept as it is: the same run, at twice the size eight times the volume.
+        let again = Edits {
+            cavities: vec![(cavity, false)],
+            scale: [2.0; 3],
+            ..Default::default()
+        };
+        let kept = apply(&saved.mesh, &again);
+        assert_eq!(kept.notes.cavities.len(), 1);
+        assert_eq!(kept.notes.cavities[0].count, cavity.count);
+        assert!((kept.notes.cavities[0].volume - cavity.volume * 8.0).abs() < 1e-6);
+
+        // Filled: the wall is gone and so is the cavity.
+        let filled = Edits {
+            cavities: vec![(cavity, true)],
+            scale: [1.0; 3],
+            ..Default::default()
+        };
+        let solid = apply(&saved.mesh, &filled);
+        assert!(solid.notes.cavities.is_empty());
+        assert_eq!(solid.mesh.positions.len() as u32 / 9, cavity.start);
+    }
+
+    #[test]
     fn a_hole_reaching_no_cavity_is_left_uncut() {
         let mut mesh = Mesh::default();
         cube(&mut mesh, 0.0, 20.0, false);
@@ -642,7 +765,8 @@ mod tests {
             length: 2.5,
             diameter: 4.0,
         };
-        assert_eq!(cut_holes(&mut tris, &[hole]), 1);
+        let mut tags = vec![SOLID; tris.len()];
+        assert_eq!(cut_holes(&mut tris, &mut tags, &[hole]), 1);
         assert_eq!(tris.len(), triangles(&mesh).len());
     }
 

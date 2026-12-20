@@ -6,6 +6,7 @@
     imageUrl,
     meshUrl,
     repairFixUrl,
+    cavitiesUrl,
     repairUrl,
     saveModel,
     segmentUrl,
@@ -97,6 +98,13 @@
   let showCavities = $state(true);
   /** Cavities of the hollowing filled back to solid, by index. */
   let filled = $state.raw<number[]>([]);
+  /**
+   * Cavities the app hollowed out of the model when it saved it, from the notes
+   * beside it: runs of the model's triangles. Shown as the hollowing until one is applied.
+   */
+  let existing = $state.raw<{ cavities: { volume: number; start: number; count: number }[]; wall: number | null } | null>(
+    null,
+  );
   /** The dialog asking how to save the changes is open. */
   let saving = $state(false);
   /** Holes drilled in the view to drain the cavities, and the one pointed at in the panel. */
@@ -326,10 +334,10 @@
 
   // Clicks drill holes in the Drill Holes action, once there are cavities to drain.
   $effect(() => {
-    const on = tool === 'drill' && !together && hollowResult !== null && hollowApplied !== null;
+    const on = tool === 'drill' && !together && hollowResult !== null && hollowResult.cavity > 0;
     const diameter = settings.drillDiameter;
     // Deep enough to reach a cavity through a wall, however it slants.
-    const depth = Math.max(10, (hollowApplied ?? 0) * 4);
+    const depth = Math.max(10, (hollowApplied ?? existing?.wall ?? 0) * 4);
     untrack(() => scene)?.setDrill(on ? { diameter, depth, onhole: (hole) => (holes = [...holes, hole]) } : null);
   });
 
@@ -371,6 +379,34 @@
     const shown = hollowResult !== null ? holes : [];
     const bright = tool === 'drill' ? pointedHole : null;
     untrack(() => scene)?.setHoles(shown, bright, holesCut);
+  });
+
+  // Cavities the app hollowed when it saved the model, from the notes beside it.
+  $effect(() => {
+    const id = current.id;
+    existing = null;
+    if (together || loading || error || meshes.length !== 1) return;
+    const abort = new AbortController();
+    fetch(cavitiesUrl(id), { signal: abort.signal })
+      .then((res) => {
+        if (!res.ok) return;
+        // `volume:start:count` per cavity, largest first.
+        const cavities = (res.headers.get('x-cavities') ?? '')
+          .split(',')
+          .filter(Boolean)
+          .map((c) => {
+            const [volume, start, count] = c.split(':').map(Number);
+            return { volume, start, count };
+          });
+        const wall = Number(res.headers.get('x-wall'));
+        // Runs past the end belong to another version of the file.
+        const triangles = meshes[0]?.triangles ?? 0;
+        if (cavities.length > 0 && cavities.every((c) => c.start + c.count <= triangles)) {
+          existing = { cavities, wall: wall > 0 ? wall : null };
+        }
+      })
+      .catch(() => {});
+    return () => abort.abort();
   });
 
   // The check runs in Rust on the file when asked for in the Repair action.
@@ -632,11 +668,38 @@
     hollowResult = null;
     hollowError = null;
     holes = [];
+    const known = existing;
     if (!ready || wall === null) {
-      untrack(() => scene)?.setHollow(null);
       hollowBusy = false;
+      const shown = known !== null && known.cavities.length > 0 && !together && !loading && !error;
+      if (!shown) {
+        untrack(() => scene)?.setHollow(null);
+        return;
+      }
+      // Already hollow: its own cavity walls stand for the hollowing.
+      const body = untrack(() => meshes[0]);
+      const triangles = known.cavities.reduce((n, c) => n + c.count, 0);
+      const positions = new Float32Array(triangles * 9);
+      let at = 0;
+      for (const c of known.cavities) {
+        positions.set(body.positions.subarray(c.start * 9, (c.start + c.count) * 9), at);
+        at += c.count * 9;
+      }
+      untrack(() => scene)?.setHollow(
+        { triangles, min: body.min, max: body.max, positions },
+        known.cavities.map((c) => c.count),
+      );
+      untrack(() => scene)?.setExistingCavities(known.cavities);
+      hollowResult = {
+        volume: 0,
+        cavity: known.cavities.reduce((n, c) => n + c.volume, 0),
+        cavities: known.cavities.map((c) => ({ volume: c.volume, triangles: c.count })),
+      };
+      filled = [];
+      holesCut = false;
       return;
     }
+    untrack(() => scene)?.setExistingCavities(null);
     const abort = new AbortController();
     hollowBusy = true;
     fetch(hollowUrl(id, wall, factors), { signal: abort.signal })
@@ -753,12 +816,14 @@
   /** The changes on screen, as they would be saved. */
   const saveEdits = $derived.by((): SaveEdits => {
     const hollowed = hollowApplied !== null && hollowResult !== null && hollowResult.cavity > 0;
+    const kept = hollowApplied === null && existing !== null;
     return {
+      cavities: kept ? existing!.cavities.map((c, i) => ({ ...c, filled: filled.includes(i) })) : [],
       repaired: repairFix !== null && repairedShown,
       hollow: hollowed ? { wall: hollowApplied!, filled } : null,
       // Only holes cut through (Apply) into a cavity, as the view shows them.
       holes:
-        hollowed && holesCut
+        (hollowed || kept) && holesCut
           ? holes
               .filter((h) => h.cavity !== null && !filled.includes(h.cavity))
               .slice(0, MAX_CUT_HOLES)
@@ -778,6 +843,8 @@
       const open = (hollowResult?.cavities.length ?? 0) - e.hollow.filled.length;
       lines.push(`Hollowed with ${e.hollow.wall} mm walls (${open} ${open === 1 ? 'cavity' : 'cavities'})`);
     }
+    const refilled = e.cavities.filter((c) => c.filled).length;
+    if (refilled > 0) lines.push(`${refilled} ${refilled === 1 ? 'cavity' : 'cavities'} filled back to solid`);
     if (e.holes.length > 0) lines.push(`${e.holes.length} drain ${e.holes.length === 1 ? 'hole' : 'holes'} cut`);
     if (e.scale.some((f) => f !== 1)) lines.push(`Scaled to ${e.scale.map((f) => `${Math.round(f * 1000) / 10}%`).join(' × ')}`);
     if (e.rotation.some((d) => d !== 0)) lines.push(`Turned ${e.rotation.map((d) => `${d}°`).join(', ')} (X, Y, Z)`);
@@ -952,6 +1019,7 @@
       canHollow={!together}
       {hollowWall}
       {hollowApplied}
+      hollowExisting={hollowApplied === null && existing ? { count: existing.cavities.length, wall: existing.wall } : null}
       {hollowBusy}
       {hollowError}
       {hollowResult}

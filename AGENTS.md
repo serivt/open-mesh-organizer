@@ -11,9 +11,10 @@ It should open instantly and do a few things well.
   place (never replacing another file), moving models to the system trash (after
   confirmation, never a permanent delete) and saving the viewer's changes (Save, after
   confirmation: over the model, or as a copy where the user picks in the system's
-  save dialog; written next to it and moved into place). They live in
-  `crates/core/src/files.rs`, `trash_models` and `save_model`; nothing else may change
-  user files.
+  save dialog; written next to it and moved into place, with the notes of what was
+  done beside it in `<model>.omt`, which follow the model when it is renamed or
+  trashed). They live in `crates/core/src/files.rs`, `trash_models` and `save_model`;
+  nothing else may change user files.
 - No accounts, no cloud, no telemetry. Everything is local.
 - Apart from those actions, the app writes only its own SQLite index (`index.sqlite`),
   the thumbnail cache (`thumbs/`), copies of the guide images the user picks for
@@ -99,6 +100,12 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     joined by angle around the axis), scaled, turned and rested on the bed; writers
     for binary STL, OBJ (Y up) and 3MF (stored zip). `save_model` in the shell writes
     over the model (not in archives, not `.ctp`/`.blend`) or where the save dialog says.
+    Cavity walls are written last, a run per cavity.
+  - `sidecar.rs` the `.omt` notes Save writes beside a model (plain text: the model's
+    BLAKE3 hash, wall thickness, each cavity's volume and run of triangles, holes), so
+    the app knows the cavities it made instead of guessing from shells. Served as
+    `cavities/{id}` (`x-cavities`, `x-wall`); the viewer shows them as the hollowing,
+    for Fill Cavity and Drill Holes, until another is applied.
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` guide images of groups (`group_images`) and models (`file_images`):

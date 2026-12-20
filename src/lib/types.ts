@@ -259,6 +259,8 @@ export interface RepairResult {
 
 /** The viewer's changes to save, in the file's coordinates. */
 export interface SaveEdits {
+  /** Cavities the model already had (from its notes), and whether each was filled. */
+  cavities: { volume: number; start: number; count: number; filled: boolean }[];
   /** Start from the model as the Repair action repaired it. */
   repaired: boolean;
   hollow: { wall: number; filled: number[] } | null;
