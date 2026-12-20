@@ -66,6 +66,15 @@ export class ModelScene {
   private drillFrame = 0;
   /** The holes drilled, in the model's coordinates, and the one brought out. */
   private holes: THREE.Group | null = null;
+  /** Holes cut through the model and its cavity walls on screen, rather than marked. */
+  private holesCut = false;
+  /** Where the holes are cut, shared by the model's and the cavity walls' shaders. */
+  private holeUniforms = {
+    holeCount: { value: 0 },
+    holeAt: { value: Array.from({ length: MAX_CUT_HOLES }, () => new THREE.Vector3()) },
+    holeDir: { value: Array.from({ length: MAX_CUT_HOLES }, () => new THREE.Vector3()) },
+    holeSize: { value: Array.from({ length: MAX_CUT_HOLES }, () => new THREE.Vector3()) },
+  };
   /** The model as repaired for the view, shown in its place in the Repair action. */
   private repaired: THREE.Mesh | null = null;
   private showRepaired = false;
@@ -219,6 +228,7 @@ export class ModelScene {
       const mesh = meshOf(data, color ?? 0x8fa1bd, this.clip);
       this.model.add(mesh);
       this.body = parts.length === 1 ? mesh : null;
+      if (this.body) cutHoles(this.body.material as THREE.Material, this.holeUniforms);
       this.triangleGrid = null;
       if (data.supports) {
         const supports = meshOf(data.supports, 0xc4cad4, this.clip);
@@ -422,6 +432,7 @@ export class ModelScene {
     const kept = this.hollowData && this.model ? openCavities(this.hollowData, this.filled) : null;
     if (kept && kept.data.triangles > 0 && this.model) {
       this.hollow = meshOf(kept.data, HOLLOW_COLOR, this.clip);
+      cutHoles(this.hollow.material as THREE.Material, this.holeUniforms);
       this.runs = kept.runs;
       // Other cavities, other walls: the pooling no longer matches.
       this.pooling = null;
@@ -1095,8 +1106,13 @@ export class ModelScene {
     }
   }
 
-  /** Shows the holes drilled, in the model's coordinates; `bright` stands out, the rest dim. */
-  setHoles(holes: Hole[], bright: number | null = null) {
+  /**
+   * Shows the holes drilled, in the model's coordinates; `bright` stands out. Cut,
+   * they go through the model and the cavity walls, lined with their own wall;
+   * otherwise they are marked as dark pegs.
+   */
+  setHoles(holes: Hole[], bright: number | null = null, cut = this.holesCut) {
+    this.holesCut = cut;
     if (this.holes) {
       this.holes.parent?.remove(this.holes);
       for (const mesh of this.holes.children as THREE.Mesh[]) {
@@ -1105,19 +1121,32 @@ export class ModelScene {
       }
       this.holes = null;
     }
+    const cuts = cut ? holes.slice(0, MAX_CUT_HOLES) : [];
+    const uniforms = this.holeUniforms;
+    uniforms.holeCount.value = cuts.length;
+    cuts.forEach((hole, i) => {
+      uniforms.holeAt.value[i].fromArray(hole.at);
+      uniforms.holeDir.value[i].fromArray(hole.dir);
+      uniforms.holeSize.value[i].set(hole.diameter / 2, hole.length, HOLE_LIP);
+    });
     if (holes.length > 0 && this.model) {
       this.holes = new THREE.Group();
       const up = new THREE.Vector3(0, 1, 0);
+      const wall = (this.body?.material as THREE.MeshStandardMaterial | undefined)?.userData.color ?? 0x8fa1bd;
       holes.forEach((hole, i) => {
         const dir = new THREE.Vector3(...hole.dir);
-        // From just outside the surface down to where it stops.
-        const from = new THREE.Vector3(...hole.at).addScaledVector(dir, -HOLE_LIP);
-        const length = hole.length + HOLE_LIP;
+        const lined = i < cuts.length;
+        // Marked: from just outside the surface. Cut: the lining, from the surface in.
+        const from = new THREE.Vector3(...hole.at).addScaledVector(dir, lined ? 0 : -HOLE_LIP);
+        const length = hole.length + (lined ? 0 : HOLE_LIP);
         const mesh = new THREE.Mesh(
-          new THREE.CylinderGeometry(hole.diameter / 2, hole.diameter / 2, length, 32),
+          new THREE.CylinderGeometry(hole.diameter / 2, hole.diameter / 2, length, 32, 1, lined),
           new THREE.MeshStandardMaterial({
-            color: hole.cavity === null ? HOLE_BLIND : i === bright ? HOLE_BRIGHT : HOLE_COLOR,
+            color: i === bright ? HOLE_BRIGHT : lined ? wall : hole.cavity === null ? HOLE_BLIND : HOLE_COLOR,
             roughness: 0.9,
+            // Seen from outside, a hole shows the inside of its lining.
+            side: lined ? THREE.BackSide : THREE.FrontSide,
+            flatShading: lined,
             clippingPlanes: [this.clip],
           }),
         );
@@ -1363,6 +1392,48 @@ export interface Hole {
   length: number;
   diameter: number;
   cavity: number | null;
+}
+
+/** Holes cut through the model on screen at most; the rest are only marked. */
+export const MAX_CUT_HOLES = 32;
+
+/**
+ * Makes `material` leave out what lies inside the holes in `uniforms` (in the
+ * model's coordinates, as its mesh is): each hole a cylinder from just outside the
+ * surface (`holeSize.z`) to its end (`holeSize.y`), `holeSize.x` wide.
+ */
+function cutHoles(material: THREE.Material, uniforms: Record<string, THREE.IUniform>) {
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHoleLocal;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHoleLocal = transformed;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec3 vHoleLocal;
+uniform int holeCount;
+uniform vec3 holeAt[${MAX_CUT_HOLES}];
+uniform vec3 holeDir[${MAX_CUT_HOLES}];
+uniform vec3 holeSize[${MAX_CUT_HOLES}];`,
+      )
+      .replace(
+        'void main() {',
+        `void main() {
+  for (int i = 0; i < ${MAX_CUT_HOLES}; i++) {
+    if (i >= holeCount) break;
+    vec3 d = vHoleLocal - holeAt[i];
+    float along = dot(d, holeDir[i]);
+    if (along > -holeSize[i].z && along < holeSize[i].y) {
+      vec3 across = d - along * holeDir[i];
+      if (dot(across, across) < holeSize[i].x * holeSize[i].x) discard;
+    }
+  }`,
+      );
+  };
+  material.customProgramCacheKey = () => 'holes';
+  material.needsUpdate = true;
 }
 
 /** How far a hole starts outside the surface, so its mouth shows, and goes on into the cavity, in mm. */

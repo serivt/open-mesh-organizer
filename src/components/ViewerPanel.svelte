@@ -4,7 +4,7 @@
   // scene. Scaling and hollowing only change the view: the file is never touched.
   import { BRUSH_SIZE, DRILL_DIAMETER, HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH, SEGMENT_SENSITIVITY } from '../lib/viewerSettings';
   import type { HollowResult, RepairFix, RepairResult, SegmentResult, SegmentSettings } from '../lib/types';
-  import { cavityColor, segmentColor, type Hole } from '../viewer/scene';
+  import { cavityColor, MAX_CUT_HOLES, segmentColor, type Hole } from '../viewer/scene';
   import type { Tool } from './ViewerTools.svelte';
 
   interface Props {
@@ -123,6 +123,9 @@
     onclearholes: () => void;
     /** Brings out one hole in the scene; null shows all alike. */
     onholehighlight: (index: number | null) => void;
+    /** The holes cut through the model on screen rather than marked. */
+    holesCut: boolean;
+    onholescut: (cut: boolean) => void;
     /** Deepest pool per cavity once worked out (null before), and whether the turn or holes changed since. */
     poolDeepest: number[] | null;
     poolStale: boolean;
@@ -216,6 +219,8 @@
     onremovehole,
     onclearholes,
     onholehighlight,
+    holesCut,
+    onholescut,
     poolDeepest,
     poolStale,
     poolingShown,
@@ -1057,6 +1062,16 @@
                 </li>
               {/each}
             </ul>
+            <button
+              class:primary={!holesCut}
+              onclick={() => onholescut(!holesCut)}
+              title={holesCut ? 'Mark the holes again instead of cutting them' : 'Cut the holes through the model on screen'}
+            >
+              {holesCut ? 'Remove' : 'Apply'}
+            </button>
+            {#if holesCut && holes.length > MAX_CUT_HOLES}
+              <p class="note warn">Only the first {MAX_CUT_HOLES} holes are cut; the rest stay marked.</p>
+            {/if}
           {/if}
           <div class="heading cavities-heading">
             <h4>Cavities ({openCavities.length})</h4>

@@ -96,6 +96,8 @@
   /** Holes drilled in the view to drain the cavities, and the one pointed at in the panel. */
   let holes = $state.raw<Hole[]>([]);
   let pointedHole = $state<number | null>(null);
+  /** The holes cut through the model on screen (Apply), rather than only marked. */
+  let holesCut = $state(false);
   /**
    * Where liquid would pool in the cavities, worked out on request for the turn and
    * holes of that moment (`poolingFor`), and whether its heat map shows.
@@ -349,7 +351,7 @@
   $effect(() => {
     const shown = hollowResult !== null ? holes : [];
     const bright = tool === 'drill' ? pointedHole : null;
-    untrack(() => scene)?.setHoles(shown, bright);
+    untrack(() => scene)?.setHoles(shown, bright, holesCut);
   });
 
   // The check runs in Rust on the file when asked for in the Repair action.
@@ -639,6 +641,7 @@
         filled = [];
         // Holes went to the cavities of the last hollowing.
         holes = [];
+        holesCut = false;
         if (sweepNext && cavity > 0) sweep();
         sweepNext = false;
       })
@@ -928,7 +931,12 @@
         holes = holes.filter((_, i) => i !== index);
         pointedHole = null;
       }}
-      onclearholes={() => (holes = [])}
+      onclearholes={() => {
+        holes = [];
+        holesCut = false;
+      }}
+      {holesCut}
+      onholescut={(cut) => (holesCut = cut)}
       onholehighlight={(index) => (pointedHole = index)}
       poolDeepest={pooling?.deepest ?? null}
       poolStale={pooling !== null && pooling.for !== poolingFor}
