@@ -9,13 +9,21 @@
 // corner's height. A cavity without a drain keeps all its liquid, up to its top.
 // Paths follow the wall, not the open cavity, which is close enough for walls that
 // follow the model's shape.
+//
+// The impact of a hole at a corner is the liquid it would let out: within its pool
+// (standing at level L), everything above the corner's height h, the sum over the
+// pool's corners u of a(u) * (L - max(h(u), h)), a(u) being the corner's share of
+// the wall's area seen from above, signed so floors count and ceilings take away.
+// Sorted by height, prefix sums give it for every corner at once.
 
 export interface Pooling {
   /** Depth of liquid over each corner of the wall's triangles, in mm (3 per triangle). */
   depths: Float32Array;
   /** Deepest pool per cavity, in mm; 0 when it drains fully. */
   deepest: number[];
-  /** The bottom of each pool, where a hole drains it all, deepest first. */
+  /** Liquid a hole at each corner would let out, in mm³ (3 per triangle). */
+  impact: Float32Array;
+  /** The bottom of each pool, where a hole drains it all, largest first. */
   spots: PoolSpot[];
 }
 
@@ -23,6 +31,8 @@ export interface Pooling {
 export interface PoolSpot {
   at: [number, number, number];
   depth: number;
+  /** Liquid in the pool, in mm³: what a hole at its bottom lets out. */
+  volume: number;
   cavity: number;
 }
 
@@ -68,6 +78,19 @@ export function pool(
     corner[c] = id;
   }
   const count = height.length;
+
+  // Each corner's share of the wall's area seen from above, signed by which way the
+  // wall faces: the walls face into the cavity, so floors are positive.
+  const area = new Float64Array(count);
+  const world = (c: number, a: number) =>
+    matrix[a] * positions[c * 3] + matrix[4 + a] * positions[c * 3 + 1] + matrix[8 + a] * positions[c * 3 + 2];
+  for (let t = 0; t < corners / 3; t++) {
+    const [ax, ay] = [world(t * 3, 0), world(t * 3, 1)];
+    const [bx, by] = [world(t * 3 + 1, 0) - ax, world(t * 3 + 1, 1) - ay];
+    const [cx, cy] = [world(t * 3 + 2, 0) - ax, world(t * 3 + 2, 1) - ay];
+    const share = (bx * cy - by * cx) / 6;
+    for (let k = 0; k < 3; k++) area[corner[t * 3 + k]] += share;
+  }
 
   // Neighbours of each corner along the triangles' edges, packed.
   const degree = new Uint32Array(count + 1);
@@ -143,35 +166,51 @@ export function pool(
   const depths = new Float32Array(corners);
   for (let c = 0; c < corners; c++) depths[c] = depthOf[corner[c]];
 
-  // Each pool (wet corners joined by edges) and its deepest corner.
+  // Each pool (wet corners joined by edges, all at one level): its deepest corner,
+  // and the impact of a hole at each of its corners.
   const seen = new Uint8Array(count);
+  const impactOf = new Float32Array(count);
   const spots: PoolSpot[] = [];
   for (let start = 0; start < count; start++) {
     if (seen[start] || depthOf[start] < FILM) continue;
     seen[start] = 1;
-    let bottom = start;
-    const stack = [start];
-    while (stack.length > 0) {
-      const v = stack.pop()!;
-      if (depthOf[v] > depthOf[bottom]) bottom = v;
+    const members = [start];
+    for (let m = 0; m < members.length; m++) {
+      const v = members[m];
       for (let i = degree[v]; i < degree[v + 1]; i++) {
         const u = next[i];
         if (!seen[u] && depthOf[u] >= FILM) {
           seen[u] = 1;
-          stack.push(u);
+          members.push(u);
         }
       }
     }
+    members.sort((a, b) => height[a] - height[b]);
+    const level = height[members[0]] + depthOf[members[0]];
+    // From the top down: liquid of the corners above, then the column over those below.
+    let above = 0;
+    let belowArea = 0;
+    for (const v of members) belowArea += area[v];
+    for (let m = members.length - 1; m >= 0; m--) {
+      const v = members[m];
+      belowArea -= area[v];
+      above += area[v] * (level - height[v]);
+      impactOf[v] = Math.max(0, above + belowArea * (level - height[v]));
+    }
+    const bottom = members[0];
     if (depthOf[bottom] >= SPOT_DEPTH) {
       spots.push({
         at: [point[bottom * 3], point[bottom * 3 + 1], point[bottom * 3 + 2]],
         depth: depthOf[bottom],
+        volume: impactOf[bottom],
         cavity: cavityOf[bottom],
       });
     }
   }
-  spots.sort((a, b) => b.depth - a.depth);
-  return { depths, deepest, spots: spots.slice(0, MAX_SPOTS) };
+  spots.sort((a, b) => b.volume - a.volume);
+  const impact = new Float32Array(corners);
+  for (let c = 0; c < corners; c++) impact[c] = impactOf[corner[c]];
+  return { depths, deepest, impact, spots: spots.slice(0, MAX_SPOTS) };
 }
 
 /** Binary min-heap of corners by level; a corner may be in it more than once, stale ones are skipped. */

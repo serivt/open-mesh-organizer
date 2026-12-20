@@ -408,10 +408,12 @@ export class ModelScene {
   }
 
   /**
-   * Paints the depth of pooled liquid on the cavity walls and marks the bottom of
-   * each pool, seen through the model; null brings the cavities' colors back.
+   * Paints pooled liquid on the cavity walls and marks the bottom of each pool, seen
+   * through the model: its depth (`depth`), or how much a hole at each point would
+   * let out (`impact`, red where a hole does most). Null brings the cavities' colors back.
    */
-  setPooling(depths: Float32Array | null, spots: PoolSpot[] = []) {
+  setPooling(values: Float32Array | null, spots: PoolSpot[] = [], kind: 'depth' | 'impact' = 'depth') {
+    const depths = values;
     this.pooling = depths;
     if (this.poolMarks) {
       this.poolMarks.parent?.remove(this.poolMarks);
@@ -426,7 +428,7 @@ export class ModelScene {
     const on = depths !== null && depths.length === triangles * 3;
     this.hollow.geometry.setAttribute(
       'color',
-      on ? poolColors(depths) : cavityColors(triangles, this.runs, this.selected),
+      on ? (kind === 'impact' ? impactColors(depths) : poolColors(depths)) : cavityColors(triangles, this.runs, this.selected),
     );
     // The rest fades further, so the pools stand out.
     for (const mesh of [this.body, ...this.supports]) {
@@ -1579,6 +1581,28 @@ function poolColors(depths: Float32Array): THREE.BufferAttribute {
       const i = Math.min(last - 1, Math.floor(t));
       color.copy(POOL_RAMP[i]).lerp(POOL_RAMP[i + 1], t - i);
     }
+    colors[c * 3] = color.r;
+    colors[c * 3 + 1] = color.g;
+    colors[c * 3 + 2] = color.b;
+  }
+  return new THREE.BufferAttribute(colors, 3);
+}
+
+/** From no use to the most liquid let out, for the map of where a hole does most. */
+const IMPACT_RAMP = [0x2fbf71, 0xb8e04a, 0xffd60a, 0xff8c1a, 0xff1f1f].map((c) => new THREE.Color(c));
+
+/** Heat map of a hole's impact: green where it lets nothing out, red where it lets out the most. */
+function impactColors(impact: Float32Array): THREE.BufferAttribute {
+  let most = 0;
+  for (const v of impact) most = Math.max(most, v);
+  const colors = new Float32Array(impact.length * 3);
+  const color = new THREE.Color();
+  const last = IMPACT_RAMP.length - 1;
+  for (let c = 0; c < impact.length; c++) {
+    // Square root, so the smaller pools still stand out next to the largest.
+    const t = most > 0 ? Math.sqrt(impact[c] / most) * last : 0;
+    const i = Math.min(last - 1, Math.floor(t));
+    color.copy(IMPACT_RAMP[i]).lerp(IMPACT_RAMP[i + 1], t - i);
     colors[c * 3] = color.r;
     colors[c * 3 + 1] = color.g;
     colors[c * 3 + 2] = color.b;

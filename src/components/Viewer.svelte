@@ -103,9 +103,11 @@
    * Where liquid would pool in the cavities, worked out on request for the turn and
    * holes of that moment (`poolingFor`), and whether its heat map shows.
    */
-  let pooling = $state.raw<{ depths: Float32Array; deepest: number[]; spots: PoolSpot[]; for: string } | null>(
-    null,
-  );
+  let pooling = $state.raw<
+    { depths: Float32Array; impact: Float32Array; deepest: number[]; spots: PoolSpot[]; for: string } | null
+  >(null);
+  /** The heat map shows how deep liquid stands, or where a hole would let out the most. */
+  let poolView = $state<'depth' | 'impact'>('impact');
   let poolingShown = $state(true);
   let poolingBusy = $state(false);
   const poolingFor = $derived(JSON.stringify([rotation, scale, holes.map((h) => h.at), filled]));
@@ -335,7 +337,8 @@
 
   $effect(() => {
     const on = pooling !== null && poolingShown && tool === 'drill';
-    untrack(() => scene)?.setPooling(on ? pooling!.depths : null, on ? pooling!.spots : []);
+    const values = on ? (poolView === 'impact' ? pooling!.impact : pooling!.depths) : null;
+    untrack(() => scene)?.setPooling(values, on ? pooling!.spots : [], poolView);
   });
 
   /** Drills a hole draining `spot` from the nearest point of the surface, then finds the pools left. */
@@ -955,6 +958,8 @@
       {poolingBusy}
       onfindpools={findPools}
       poolSpots={pooling?.spots ?? []}
+      {poolView}
+      onpoolview={(view) => (poolView = view)}
       ondrillspot={drillSpot}
       onpoolingshown={(shown) => (poolingShown = shown)}
       {segmentParts}

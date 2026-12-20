@@ -135,6 +135,9 @@
     onfindpools: () => void;
     /** The bottom of each pool, deepest first, and drilling a hole to drain one. */
     poolSpots: PoolSpot[];
+    /** The heat map: how deep liquid stands, or where a hole would let out the most. */
+    poolView: 'depth' | 'impact';
+    onpoolview: (view: 'depth' | 'impact') => void;
     ondrillspot: (spot: PoolSpot) => void;
     onpoolingshown: (shown: boolean) => void;
     /** Width in px; dragging the left edge changes it. */
@@ -231,6 +234,8 @@
     poolingBusy,
     onfindpools,
     poolSpots,
+    poolView,
+    onpoolview,
     ondrillspot,
     onpoolingshown,
     width,
@@ -1118,10 +1123,31 @@
             {/if}
           </div>
           <p class="note">
-            Where liquid left in the cavities would stand, with the model turned as now and draining through the
-            holes: green runs dry, yellow to magenta pools deeper. The white marks are the bottoms of the pools, the
-            best places for a hole.
+            {poolView === 'impact'
+              ? 'Where a hole would let out the most liquid, with the model turned as now and the holes drilled: red drains the most, green nothing.'
+              : 'Where liquid left in the cavities would stand, with the model turned as now and draining through the holes: green runs dry, yellow to magenta pools deeper.'}
+            The white marks are the bottoms of the pools.
           </p>
+          {#if poolDeepest}
+            <div class="segmented" role="group" aria-label="Heat map">
+              <button
+                class:on={poolView === 'impact'}
+                aria-pressed={poolView === 'impact'}
+                onclick={() => onpoolview('impact')}
+                title="Red where a hole would let out the most liquid"
+              >
+                Best spots
+              </button>
+              <button
+                class:on={poolView === 'depth'}
+                aria-pressed={poolView === 'depth'}
+                onclick={() => onpoolview('depth')}
+                title="How deep liquid stands on the walls"
+              >
+                Depth
+              </button>
+            </div>
+          {/if}
           <button
             class="primary"
             onclick={onfindpools}
@@ -1138,8 +1164,8 @@
                 {#each poolSpots as spot, i (i)}
                   <li>
                     <span class="swatch round" style:background="#ff1aa8"></span>
-                    <span>Pool {i + 1}</span>
-                    <span class="amount">{mm(spot.depth)} mm</span>
+                    <span title="{mm(spot.depth)} mm deep">Pool {i + 1}</span>
+                    <span class="amount" title="Liquid a hole at its bottom lets out">{volume(spot.volume)}</span>
                     <button
                       class="solo"
                       onclick={() => ondrillspot(spot)}
@@ -1468,6 +1494,31 @@
     height: 10px;
     flex: none;
     border-radius: 2px;
+  }
+
+  .segmented {
+    display: flex;
+  }
+
+  .segmented button {
+    flex: 1;
+    padding: 2px 6px;
+    font-size: 11px;
+  }
+
+  .segmented button:first-child {
+    border-radius: 6px 0 0 6px;
+  }
+
+  .segmented button:last-child {
+    border-radius: 0 6px 6px 0;
+    margin-left: -1px;
+  }
+
+  .segmented button.on {
+    border-color: var(--accent);
+    color: var(--accent);
+    position: relative;
   }
 
   .swatch.round {
