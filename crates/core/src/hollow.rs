@@ -257,10 +257,12 @@ fn tetrahedron(corners: [(Vec3, f32); 4], out: &mut Vec<f32>) {
             cut(inside[0], outside[1]),
             cut(inside[0], outside[2]),
         ),
+        // Always from the inside corner, so neighbouring tetrahedra place the point
+        // on a shared edge bit for bit alike and the wall welds closed.
         (3, 1) => emit(
-            cut(outside[0], inside[0]),
-            cut(outside[0], inside[1]),
-            cut(outside[0], inside[2]),
+            cut(inside[0], outside[0]),
+            cut(inside[1], outside[0]),
+            cut(inside[2], outside[0]),
         ),
         (2, 2) => {
             let a = cut(inside[0], outside[0]);
