@@ -338,7 +338,7 @@
   $effect(() => {
     const on = pooling !== null && poolingShown && tool === 'drill';
     const values = on ? (poolView === 'impact' ? pooling!.impact : pooling!.depths) : null;
-    untrack(() => scene)?.setPooling(values, on ? pooling!.spots : [], poolView);
+    untrack(() => scene)?.setPooling(values, poolView);
   });
 
   /** Drills a hole draining `spot` from the nearest point of the surface, then finds the pools left. */

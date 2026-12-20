@@ -47,8 +47,6 @@ export class ModelScene {
   private selected: Set<number> | null = null;
   /** Depth of liquid over each corner of the cavity walls, painted on them instead of the cavities' colors. */
   private pooling: Float32Array | null = null;
-  /** Marks on the bottom of each pool, where a hole drains it. */
-  private poolMarks: THREE.Group | null = null;
   /** The model see-through, with each cavity of the hollowing in its color. */
   private xray = false;
   /** The model's own mesh when it is a single part, to paint its segments on. */
@@ -403,26 +401,18 @@ export class ModelScene {
       }));
     const positions = this.hollow.geometry.getAttribute('position').array as Float32Array;
     const result = pool(positions, this.runs, this.hollow.matrixWorld.elements, drains);
-    this.setPooling(result.depths, result.spots);
+    this.setPooling(result.depths);
     return result;
   }
 
   /**
-   * Paints pooled liquid on the cavity walls and marks the bottom of each pool, seen
-   * through the model: its depth (`depth`), or how much a hole at each point would
-   * let out (`impact`, red where a hole does most). Null brings the cavities' colors back.
+   * Paints pooled liquid on the cavity walls, seen through the model: its depth
+   * (`depth`), or how much a hole at each point would let out (`impact`, red where a
+   * hole does most). Null brings the cavities' colors back.
    */
-  setPooling(values: Float32Array | null, spots: PoolSpot[] = [], kind: 'depth' | 'impact' = 'depth') {
+  setPooling(values: Float32Array | null, kind: 'depth' | 'impact' = 'depth') {
     const depths = values;
     this.pooling = depths;
-    if (this.poolMarks) {
-      this.poolMarks.parent?.remove(this.poolMarks);
-      for (const mark of this.poolMarks.children as THREE.Mesh[]) {
-        mark.geometry.dispose();
-        (mark.material as THREE.Material).dispose();
-      }
-      this.poolMarks = null;
-    }
     if (!this.hollow) return;
     const triangles = this.runs.reduce((n, r) => n + r.triangles, 0);
     const on = depths !== null && depths.length === triangles * 3;
@@ -434,25 +424,6 @@ export class ModelScene {
     for (const mesh of [this.body, ...this.supports]) {
       const material = mesh?.material as THREE.MeshStandardMaterial | undefined;
       if (material?.transparent) material.opacity = on ? 0.08 : 0.18;
-    }
-    if (on && spots.length > 0 && this.model) {
-      this.poolMarks = new THREE.Group();
-      const size = Math.max(0.8, this.radius * 0.025) / Math.max(...this.scale.toArray());
-      spots.forEach((spot, i) => {
-        // The deepest pool's mark is the largest.
-        const scale = i === 0 ? 1.4 : 1;
-        for (const [geometry, color] of [
-          [new THREE.SphereGeometry(size * 0.45 * scale, 16, 12), POOL_MARK],
-          [new THREE.TorusGeometry(size * scale, size * 0.12 * scale, 8, 32), POOL_RING],
-        ] as const) {
-          const mark = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color, depthTest: false }));
-          mark.position.fromArray(spot.at);
-          // Rings lie flat, like the pool's surface.
-          mark.renderOrder = 4;
-          this.poolMarks!.add(mark);
-        }
-      });
-      this.model.add(this.poolMarks);
     }
     this.requestRender();
   }
@@ -1562,9 +1533,6 @@ function cavityColors(triangles: number, runs: Run[], selected: Set<number> | nu
 /** Dry walls, green: liquid runs off them; and the ramp of liquid from shallow to deepest. */
 const DRY = new THREE.Color(0x2fbf71);
 const POOL_RAMP = [0xffe14d, 0xff8c1a, 0xff2d2d, 0xff1aa8].map((c) => new THREE.Color(c));
-/** The bottom of a pool, where a hole drains it. */
-const POOL_MARK = 0xffffff;
-const POOL_RING = 0xff1aa8;
 
 /** Heat map of pooled liquid: dry walls green, the rest from yellow through red to magenta, deepest. */
 function poolColors(depths: Float32Array): THREE.BufferAttribute {

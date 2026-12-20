@@ -1126,7 +1126,6 @@
             {poolView === 'impact'
               ? 'Where a hole would let out the most liquid, with the model turned as now and the holes drilled: red drains the most, green nothing.'
               : 'Where liquid left in the cavities would stand, with the model turned as now and draining through the holes: green runs dry, yellow to magenta pools deeper.'}
-            The white marks are the bottoms of the pools.
           </p>
           {#if poolDeepest}
             <div class="segmented" role="group" aria-label="Heat map">

@@ -122,7 +122,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     paints where liquid would stay in the cavities as turned now (`pooling.ts`: minimax
     flood over the welded cavity walls from the holes, heights up the scene; the impact of a hole
     at each corner, the liquid above it in its pool from prefix sums of the wall's
-    signed area seen from above; the bottom of each pool marked, and `holeTo` drills to one from the nearest surface point); segment parts are painted
+    signed area seen from above; `holeTo` drills to the bottom of a pool from the
+    nearest surface point); segment parts are painted
     with `setSegments`, brought out with `setSegmentHighlight`, merged in the view
     only with `setSegmentMerges` and painted by hand with `setBrush` (surface found
     from one pixel of depth, triangles from `triangleGrid.ts`), and shown apart with
