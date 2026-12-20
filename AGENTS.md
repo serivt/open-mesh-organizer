@@ -103,8 +103,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     with `setSegments`, brought out with `setSegmentHighlight`, merged in the view
     only with `setSegmentMerges` and painted by hand with `setBrush` (surface found
     from one pixel of depth, triangles from `triangleGrid.ts`), and shown apart with
-    `setSplit` (one indexed mesh per part over the shared positions, moved out from
-    the centre; `setSplitSolo`, `setSplitCaps`); view only: the file is never changed), the layer and the viewer settings
+    `setSplit` (one indexed mesh per part over the shared positions, gliding out from
+    the centre and back together as separate objects; `setSplitSolo`, `setSplitCaps`); view only: the file is never changed), the layer and the viewer settings
     (`src/lib/viewerSettings.ts`).
 
 ## Design rules worth knowing

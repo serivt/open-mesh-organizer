@@ -82,8 +82,13 @@
   let segmentResult = $state.raw<SegmentResult | null>(null);
   /** The part each part of the segmentation was merged into in the panel (itself when not). */
   let segmentMerges = $state.raw<number[]>([]);
-  /** The segment parts shown apart, how far, and the one shown alone. */
-  let split = $state(false);
+  /**
+   * The segment parts as objects of their own: `apart` (moved out by
+   * `splitDistance`) or `together` (back in place, still separate objects); `none`
+   * keeps the model one piece. The one shown alone is `splitSolo`.
+   */
+  let split = $state<'none' | 'apart' | 'together'>('none');
+  const splitOn = $derived(split !== 'none');
   let splitDistance = $state(0);
   let splitSolo = $state<number | null>(null);
   /** Closing the cuts in Rust, and the pairs of parts whose cut stayed open. */
@@ -229,7 +234,7 @@
     segmentMerges = [];
     painting = false;
     brushPart = 0;
-    split = false;
+    split = 'none';
     segmentError = null;
     untrack(() => scene)?.setSegments(null);
     if (!ready || applied === null) {
@@ -273,14 +278,19 @@
 
   // Leaving the Segment action joins the parts again.
   $effect(() => {
-    if (tool !== 'segment') split = false;
+    if (tool !== 'segment') split = 'none';
   });
 
-  // The parts shown apart, as far as the slider says.
+  /** The split as last placed: moving between apart and together glides, the slider follows at once. */
+  let placedSplit: typeof split = 'none';
+
+  // The parts as objects of their own, apart by the slider or together.
   $effect(() => {
-    const on = split && tool === 'segment' && !together && segmentResult !== null;
-    const distance = splitDistance;
-    untrack(() => scene)?.setSplit(on ? distance : null);
+    const on = split !== 'none' && tool === 'segment' && !together && segmentResult !== null;
+    const distance = split === 'apart' ? splitDistance : 0;
+    const glide = placedSplit !== 'none' && placedSplit !== split;
+    placedSplit = on ? split : 'none';
+    untrack(() => scene)?.setSplit(on ? distance : null, glide);
     if (!on) splitSolo = null;
   });
 
@@ -291,7 +301,7 @@
 
   // Once apart, the cuts are closed in Rust, by the parts as painted and merged.
   $effect(() => {
-    const on = split && segmentResult !== null;
+    const on = splitOn && segmentResult !== null;
     splitOpen = null;
     if (!on) {
       splitBusy = false;
@@ -340,7 +350,7 @@
 
   // The brush paints only over a segmentation shown in the Segment action, joined.
   $effect(() => {
-    const on = painting && !split && tool === 'segment' && !together && segmentResult !== null;
+    const on = painting && !splitOn && tool === 'segment' && !together && segmentResult !== null;
     const brush = on ? { radius: settings.brushSize, part: brushPart, onstroke: strokeDone } : null;
     untrack(() => scene)?.setBrush(brush);
   });
@@ -731,14 +741,18 @@
       {splitSolo}
       {splitBusy}
       {splitOpen}
-      onsplit={(on) => {
-        if (on) {
+      onsplit={(mode) => {
+        if (mode !== 'none' && split === 'none') {
           // About a sixth of the model's size apart, to start with.
           const diagonal = Math.hypot(...(size ?? [100, 100, 100]).map((v, i) => v * scale[i]));
           splitDistance = Math.round(diagonal * 0.15);
           painting = false;
+          // Into objects first, in place, so they glide apart from there.
+          split = 'together';
+          requestAnimationFrame(() => (split = mode));
+          return;
         }
-        split = on;
+        split = mode;
       }}
       onsplitdistance={(value) => (splitDistance = value)}
       onsplitsolo={(part) => (splitSolo = part)}

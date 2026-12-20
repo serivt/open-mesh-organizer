@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fill Cavity action: tick cavities of a hollowing (the others dim in the viewer) and fill them back to solid.
 - Segment action: split a model into parts where its thickness changes (limbs, tail…), with an adjustable sensitivity, or at the creases of the surface (like a flame on a tail), optionally with one clean border per contact between parts. Tick or point at parts to bring them out, merge the ticked ones into one, or paint parts by hand with a brush of adjustable size.
 - Floating Model, Hollow, Fill Cavity and Segment actions over the viewer pick what the side panel shows.
-- Split in the Segment action: show the parts apart with their cuts closed, by distance, one at a time if wanted. The file is not changed.
+- Split in the Segment action: turn the parts into separate objects with their cuts closed, glide them apart and back together, one at a time if wanted. The file is not changed.
 - Rotation in the Model action: angles per axis in the panel, or drag the rings on the model; it rests on the bed again. The file is not changed.
 - Resizable viewer side panel with the current layer and a scale preview: size in mm or ratio in %, per axis or locked together. The file is not changed.
 

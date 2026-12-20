@@ -82,6 +82,8 @@ export class ModelScene {
     parts: Map<number, { mesh: THREE.Mesh; direction: THREE.Vector3; cap: THREE.Mesh | null }>;
     radius: number;
   } | null = null;
+  /** Animation frame of the parts moving apart or together, or 0. */
+  private splitFrame = 0;
   /** Turn of the model on screen, about its centre; the file is never changed. */
   private rotation = new THREE.Quaternion();
   /** Rings to turn the model with the pointer, on `pivot` at the model's centre. */
@@ -393,19 +395,39 @@ export class ModelScene {
   }
 
   /**
-   * Shows the parts of the segmentation apart, each moved out from the model's
-   * centre by `distance` mm (as merged); null joins them again. The cuts stay open
-   * until `setSplitCaps` closes them.
+   * Turns the parts of the segmentation (as merged) into objects of their own and
+   * moves each out from the model's centre by `distance` mm, gliding there when
+   * `animate`; at 0 they sit together, still apart as objects. Null makes the model
+   * one piece again. The cuts stay open until `setSplitCaps` closes them.
    */
-  setSplit(distance: number | null) {
+  setSplit(distance: number | null, animate = false) {
+    cancelAnimationFrame(this.splitFrame);
+    this.splitFrame = 0;
     if (distance === null) {
       this.clearSplit();
       return;
     }
     if (!this.split) this.buildSplit();
-    if (!this.split) return;
-    this.split.distance = distance;
-    this.placeSplit();
+    const split = this.split;
+    if (!split) return;
+    const from = split.distance;
+    const still = !animate || from === distance || matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // Framed once for the widest spread, so the parts stay in view as they move.
+    this.frameSplit(Math.max(from, distance));
+    if (still) {
+      split.distance = distance;
+      this.placeSplit();
+      return;
+    }
+    const start = performance.now();
+    const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / SPLIT_MS);
+      split.distance = from + (distance - from) * ease(t);
+      this.placeSplit();
+      this.splitFrame = t < 1 ? requestAnimationFrame(step) : 0;
+    };
+    this.splitFrame = requestAnimationFrame(step);
   }
 
   /** Shows one part of the split alone (and frames it); null shows them all. */
@@ -523,15 +545,15 @@ export class ModelScene {
       mesh.matrix.multiplyMatrices(shift, body.matrixWorld);
       mesh.matrixWorldNeedsUpdate = true;
     }
-    this.frameSplit();
+    this.requestRender();
   }
 
-  /** Frames the parts as split (or the one shown alone). */
-  private frameSplit() {
+  /** Frames the parts spread `spread` mm apart (as now by default), or the one shown alone. */
+  private frameSplit(spread = this.split?.distance ?? 0) {
     const split = this.split;
     if (!split) return;
     if (split.solo === null) {
-      this.radius = split.radius + split.distance;
+      this.radius = split.radius + spread;
     } else {
       this.radius = Math.max(split.radius * 0.5, 1);
     }
@@ -539,7 +561,7 @@ export class ModelScene {
       split.solo === null
         ? new THREE.Vector3(0, 0, this.height / 2)
         : new THREE.Vector3(0, 0, this.height / 2).add(
-            split.parts.get(split.solo)?.direction.clone().multiplyScalar(split.distance + split.radius * 0.5) ??
+            split.parts.get(split.solo)?.direction.clone().multiplyScalar(spread + split.radius * 0.5) ??
               new THREE.Vector3(),
           );
     const distance = (this.radius / Math.sin(THREE.MathUtils.degToRad(FOV / 2))) * 1.05;
@@ -719,6 +741,7 @@ export class ModelScene {
   dispose() {
     cancelAnimationFrame(this.frameRequest);
     cancelAnimationFrame(this.brushFrame);
+    cancelAnimationFrame(this.splitFrame);
     this.resize.disconnect();
     this.controls.dispose();
     this.canvas.removeEventListener('pointermove', this.brushMove);
@@ -982,6 +1005,9 @@ function disposeMesh(mesh: THREE.Mesh) {
   // The section pass shares the geometry.
   for (const pass of mesh.children as THREE.Mesh[]) (pass.material as THREE.Material).dispose();
 }
+
+/** Time the parts take to move apart or together, in ms. */
+const SPLIT_MS = 650;
 
 /** Clip plane constant that keeps everything. */
 const OFF = 1e6;
