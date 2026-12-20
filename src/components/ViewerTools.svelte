@@ -70,7 +70,7 @@
       <path d="M8.5 12.5L5 16M15.5 12.5L19 16M10 17v4M14 17v4" />
     </svg>
     <span>Segment</span>
-    <span class="beta" title="Beta">B</span>
+    <span class="beta">beta</span>
   </button>
 </div>
 
@@ -121,11 +121,13 @@
 
   .beta {
     position: absolute;
-    top: 3px;
-    right: 5px;
-    font-size: 8px;
+    top: 2px;
+    right: 3px;
+    font-size: 7px;
     font-weight: 700;
     line-height: 1;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
     opacity: 0.8;
   }
 
