@@ -81,6 +81,20 @@
     /** Picks the part to paint with; -1 for a new one. */
     onbrushpart: (part: number) => void;
     onbrushsize: (value: number) => void;
+    /** The parts are shown apart. */
+    split: boolean;
+    /** How far apart, in mm, up to `splitMax`. */
+    splitDistance: number;
+    splitMax: number;
+    /** The part shown alone, if any. */
+    splitSolo: number | null;
+    /** The cuts are being closed. */
+    splitBusy: boolean;
+    /** Pairs of parts whose cut stayed open; null until known. */
+    splitOpen: [number, number][] | null;
+    onsplit: (on: boolean) => void;
+    onsplitdistance: (value: number) => void;
+    onsplitsolo: (part: number | null) => void;
     onunsegment: () => void;
     /** Width in px; dragging the left edge changes it. */
     width: number;
@@ -138,6 +152,15 @@
     onpainting,
     onbrushpart,
     onbrushsize,
+    split,
+    splitDistance,
+    splitMax,
+    splitSolo,
+    splitBusy,
+    splitOpen,
+    onsplit,
+    onsplitdistance,
+    onsplitsolo,
     onunsegment,
     width,
     onwidth,
@@ -564,6 +587,7 @@
           onclick={onsegment}
           disabled={!canHollow ||
             segmentBusy ||
+            split ||
             (segmentApplied?.sensitivity === segmentSensitivity / 100 &&
               segmentApplied.creases === segmentCreases &&
               segmentApplied.clean === segmentClean)}
@@ -593,13 +617,23 @@
                   <span>Part {part.index + 1}</span>
                   <span class="amount">{ml(part.volume * scaleVolume)} ml</span>
                 </label>
+                {#if split}
+                  <button
+                    class="solo"
+                    class:on={splitSolo === part.index}
+                    onclick={() => onsplitsolo(splitSolo === part.index ? null : part.index)}
+                    title="Show this part alone"
+                  >
+                    Solo
+                  </button>
+                {/if}
               </li>
             {/each}
           </ul>
           <button
             class="primary"
             onclick={() => onmergeparts(ticked)}
-            disabled={ticked.length < 2}
+            disabled={ticked.length < 2 || split}
             title="Join the ticked parts into one, in the color of the largest"
           >
             Merge Selection{ticked.length >= 2 ? ` (${ticked.length})` : ''}
@@ -609,11 +643,68 @@
           {/if}
 
           <div class="heading parts-heading">
+            <h4>Split</h4>
+            <button
+              class="toggle"
+              class:on={split}
+              onclick={() => onsplit(!split)}
+              disabled={segmentParts.length < 2}
+              aria-pressed={split}
+              title="Show the parts apart, with their cuts closed"
+            >
+              {split ? 'Join' : 'Split'}
+            </button>
+          </div>
+          {#if split}
+            <label class="row" title="How far each part moves out from the centre">
+              <span>Separation</span>
+              <span class="value">
+                <input
+                  type="number"
+                  min="0"
+                  max={splitMax}
+                  step="1"
+                  value={splitDistance}
+                  onchange={(e) => onsplitdistance(Math.min(splitMax, Math.max(0, Number(e.currentTarget.value) || 0)))}
+                />
+                <span class="unit">mm</span>
+              </span>
+            </label>
+            <input
+              class="slider"
+              type="range"
+              min="0"
+              max={splitMax}
+              step="1"
+              value={splitDistance}
+              oninput={(e) => onsplitdistance(Number(e.currentTarget.value))}
+              aria-label="Separation"
+            />
+            {#if splitSolo !== null}
+              <button onclick={() => onsplitsolo(null)} title="Show every part again">Show all</button>
+            {/if}
+            <p class="note" class:warn={splitOpen !== null && splitOpen.length > 0}>
+              {#if splitBusy}
+                Closing the cuts…
+              {:else if splitOpen === null}
+                Open cuts · preview only.
+              {:else if splitOpen.length === 0}
+                Every cut is closed · preview only.
+              {:else}
+                {splitOpen.length} {splitOpen.length === 1 ? 'cut' : 'cuts'} left open (between parts {splitOpen
+                  .map(([a, b]) => `${a + 1}–${b + 1}`)
+                  .join(', ')}): their border branches or bends too much to close.
+              {/if}
+            </p>
+          {/if}
+
+          <div class="heading parts-heading">
             <h4>Paint</h4>
             <button
               class="toggle"
               class:on={painting}
               onclick={() => onpainting(!painting)}
+              disabled={split}
               aria-pressed={painting}
               title="Paint parts by hand with a brush on the model"
             >
@@ -959,6 +1050,21 @@
     padding: 0 4px;
     border-radius: 4px;
     cursor: default;
+  }
+
+  .solo {
+    flex: none;
+    padding: 0 6px;
+    font-size: 11px;
+  }
+
+  .solo.on {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .warn {
+    color: #d9a240;
   }
 
   .part:hover {

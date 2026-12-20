@@ -68,6 +68,13 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     parts in `x-parts`); view only, never written to a file. Parts painted by hand
     get their volumes from `part_volumes`, served as `segment-volumes/{id}` (POST, the
     labels in the body as `text/plain` so the page sends no preflight).
+  - `split.rs` caps for the split preview: per pair of parts, the edges where they
+    meet must make clean closed loops; laid on their best-fit plane and filled with
+    a constrained Delaunay triangulation (`spade`, the loop edges as constraints,
+    odd-loop triangles kept so rings keep their hole); one cap per cut, facing out
+    of each part. Branching, open, too-bent or self-crossing cuts stay open and are
+    reported. Served as `split/{id}` (POST labels; binary caps, open pairs in
+    `x-open`); view only, never written to a file.
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` guide images of groups (`group_images`) and models (`file_images`):
@@ -95,7 +102,9 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     `setFilled` drops a filled cavity's run of triangles; segment parts are painted
     with `setSegments`, brought out with `setSegmentHighlight`, merged in the view
     only with `setSegmentMerges` and painted by hand with `setBrush` (surface found
-    from one pixel of depth, triangles from `triangleGrid.ts`); view only: the file is never changed), the layer and the viewer settings
+    from one pixel of depth, triangles from `triangleGrid.ts`), and shown apart with
+    `setSplit` (one indexed mesh per part over the shared positions, moved out from
+    the centre; `setSplitSolo`, `setSplitCaps`); view only: the file is never changed), the layer and the viewer settings
     (`src/lib/viewerSettings.ts`).
 
 ## Design rules worth knowing

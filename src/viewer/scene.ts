@@ -71,6 +71,17 @@ export class ModelScene {
     material: new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide }),
     pixel: new Uint8Array(4),
   };
+  /**
+   * The parts of the segmentation shown apart: one mesh per part (sharing the
+   * model's positions), moved out from the centre by `distance` mm; `solo` shows one.
+   */
+  private split: {
+    distance: number;
+    solo: number | null;
+    group: THREE.Group;
+    parts: Map<number, { mesh: THREE.Mesh; direction: THREE.Vector3; cap: THREE.Mesh | null }>;
+    radius: number;
+  } | null = null;
   /** Turn of the model on screen, about its centre; the file is never changed. */
   private rotation = new THREE.Quaternion();
   /** Rings to turn the model with the pointer, on `pivot` at the model's centre. */
@@ -378,6 +389,200 @@ export class ModelScene {
     if (same) return;
     this.bright = next;
     this.paintSegments();
+    this.tintSplit();
+  }
+
+  /**
+   * Shows the parts of the segmentation apart, each moved out from the model's
+   * centre by `distance` mm (as merged); null joins them again. The cuts stay open
+   * until `setSplitCaps` closes them.
+   */
+  setSplit(distance: number | null) {
+    if (distance === null) {
+      this.clearSplit();
+      return;
+    }
+    if (!this.split) this.buildSplit();
+    if (!this.split) return;
+    this.split.distance = distance;
+    this.placeSplit();
+  }
+
+  /** Shows one part of the split alone (and frames it); null shows them all. */
+  setSplitSolo(part: number | null) {
+    if (!this.split || this.split.solo === part) return;
+    this.split.solo = part;
+    for (const [label, { mesh }] of this.split.parts) mesh.visible = part === null || label === part;
+    this.frameSplit();
+  }
+
+  /** Caps closing each part's cuts, by part (9 floats per triangle, in the file's coordinates); null removes them. */
+  setSplitCaps(caps: Map<number, Float32Array> | null) {
+    if (!this.split) return;
+    for (const [label, part] of this.split.parts) {
+      if (part.cap) {
+        part.mesh.remove(part.cap);
+        part.cap.geometry.dispose();
+        (part.cap.material as THREE.Material).dispose();
+        part.cap = null;
+      }
+      const positions = caps?.get(label);
+      if (!positions || positions.length === 0) continue;
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      part.cap = new THREE.Mesh(geometry, (part.mesh.material as THREE.Material).clone());
+      part.cap.frustumCulled = false;
+      part.mesh.add(part.cap);
+    }
+    this.tintSplit();
+    this.requestRender();
+  }
+
+  private buildSplit() {
+    const body = this.body;
+    const labels = this.segments;
+    if (!this.model || !body || !labels) return;
+    const position = body.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const p = position.array as Float32Array;
+    const into = (l: number) => this.merged[l] ?? l;
+
+    // Triangles and area-weighted surface centre of each part, in the file's coordinates.
+    const count = new Map<number, number>();
+    const centre = new Map<number, [number, number, number, number]>();
+    for (let t = 0; t < labels.length; t++) {
+      const part = into(labels[t]);
+      count.set(part, (count.get(part) ?? 0) + 1);
+      const i = t * 9;
+      const ax = p[i + 3] - p[i], ay = p[i + 4] - p[i + 1], az = p[i + 5] - p[i + 2];
+      const bx = p[i + 6] - p[i], by = p[i + 7] - p[i + 1], bz = p[i + 8] - p[i + 2];
+      const area = Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx) / 2;
+      const c = centre.get(part) ?? [0, 0, 0, 0];
+      for (let a = 0; a < 3; a++) c[a] += (area * (p[i + a] + p[i + 3 + a] + p[i + 6 + a])) / 3;
+      c[3] += area;
+      centre.set(part, c);
+    }
+    // One index per part over the shared positions, in the triangles' own order.
+    const indices = new Map<number, { index: Uint32Array; at: number }>();
+    for (const [part, n] of count) indices.set(part, { index: new Uint32Array(n * 3), at: 0 });
+    for (let t = 0; t < labels.length; t++) {
+      const entry = indices.get(into(labels[t]))!;
+      entry.index[entry.at++] = t * 3;
+      entry.index[entry.at++] = t * 3 + 1;
+      entry.index[entry.at++] = t * 3 + 2;
+    }
+
+    body.updateWorldMatrix(true, false);
+    const middle = new THREE.Vector3(0, 0, this.height / 2);
+    const group = new THREE.Group();
+    const parts = new Map<number, { mesh: THREE.Mesh; direction: THREE.Vector3; cap: THREE.Mesh | null }>();
+    let k = 0;
+    for (const [part, { index }] of indices) {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', position);
+      geometry.setIndex(new THREE.BufferAttribute(index, 1));
+      const material = new THREE.MeshStandardMaterial({
+        color: segmentColor(part),
+        roughness: 0.7,
+        metalness: 0.05,
+        flatShading: true,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.matrixAutoUpdate = false;
+      // The shared positions span the whole model; bounds per part are not worth computing.
+      mesh.frustumCulled = false;
+      const c = centre.get(part)!;
+      const world = new THREE.Vector3(c[0] / c[3], c[1] / c[3], c[2] / c[3]).applyMatrix4(body.matrixWorld);
+      const direction = world.sub(middle);
+      if (direction.lengthSq() < 1e-6) {
+        // A part around the centre still needs somewhere to go.
+        const a = k * 2.399963;
+        direction.set(Math.cos(a), Math.sin(a), 0.3);
+      }
+      direction.normalize();
+      parts.set(part, { mesh, direction, cap: null });
+      group.add(mesh);
+      k++;
+    }
+    this.scene.add(group);
+    this.model.visible = false;
+    // Open parts would confuse the layer preview's section.
+    this.clip.constant = OFF;
+    this.cap.visible = false;
+    this.split = { distance: 0, solo: null, group, parts, radius: this.radius };
+    this.tintSplit();
+  }
+
+  private placeSplit() {
+    const split = this.split;
+    const body = this.body;
+    if (!split || !body) return;
+    body.updateWorldMatrix(true, false);
+    for (const { mesh, direction } of split.parts.values()) {
+      const shift = new THREE.Matrix4().makeTranslation(direction.clone().multiplyScalar(split.distance));
+      mesh.matrix.multiplyMatrices(shift, body.matrixWorld);
+      mesh.matrixWorldNeedsUpdate = true;
+    }
+    this.frameSplit();
+  }
+
+  /** Frames the parts as split (or the one shown alone). */
+  private frameSplit() {
+    const split = this.split;
+    if (!split) return;
+    if (split.solo === null) {
+      this.radius = split.radius + split.distance;
+    } else {
+      this.radius = Math.max(split.radius * 0.5, 1);
+    }
+    const target =
+      split.solo === null
+        ? new THREE.Vector3(0, 0, this.height / 2)
+        : new THREE.Vector3(0, 0, this.height / 2).add(
+            split.parts.get(split.solo)?.direction.clone().multiplyScalar(split.distance + split.radius * 0.5) ??
+              new THREE.Vector3(),
+          );
+    const distance = (this.radius / Math.sin(THREE.MathUtils.degToRad(FOV / 2))) * 1.05;
+    this.camera.position.copy(target).addScaledVector(VIEW_DIR, distance);
+    this.camera.far = Math.max(this.camera.far, distance * 50);
+    this.camera.updateProjectionMatrix();
+    this.controls.target.copy(target);
+    this.controls.update();
+    this.requestRender();
+  }
+
+  /** Colors of the split parts: dimmed unless brought out, like the joined preview. */
+  private tintSplit() {
+    if (!this.split) return;
+    for (const [label, { mesh, cap }] of this.split.parts) {
+      const color = new THREE.Color(segmentColor(label));
+      if (this.bright !== null && !this.bright.has(label)) color.lerp(DIMMED, 0.75);
+      (mesh.material as THREE.MeshStandardMaterial).color.copy(color);
+      if (cap) (cap.material as THREE.MeshStandardMaterial).color.copy(color);
+    }
+    this.requestRender();
+  }
+
+  private clearSplit() {
+    const split = this.split;
+    if (!split) return;
+    this.scene.remove(split.group);
+    for (const { mesh, cap } of split.parts.values()) {
+      // The positions belong to the model: let go of them first, so disposing
+      // frees only this part's index.
+      mesh.geometry.deleteAttribute('position');
+      mesh.geometry.dispose();
+      (mesh.material as THREE.Material).dispose();
+      if (cap) {
+        cap.geometry.dispose();
+        (cap.material as THREE.Material).dispose();
+      }
+    }
+    this.split = null;
+    if (this.model) this.model.visible = true;
+    this.radius = split.radius;
+    this.setLayer(this.cut);
+    this.frame();
   }
 
   /** Paints merged parts as one: `into[p]` is the part that part `p` was merged into. */
@@ -665,6 +870,7 @@ export class ModelScene {
   }
 
   private clearModel() {
+    this.clearSplit();
     if (this.model) {
       this.scene.remove(this.model);
       for (const child of this.model.children as THREE.Mesh[]) disposeMesh(child);

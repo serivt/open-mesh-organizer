@@ -20,6 +20,7 @@ sevenz-rust2 = { version = "0.28", default-features = false }
 crc32fast = "1.5"
 flate2 = "1.1"
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+spade = "2.15.1"
 
 [dev-dependencies]
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }

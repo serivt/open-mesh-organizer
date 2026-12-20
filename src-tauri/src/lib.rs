@@ -480,8 +480,9 @@ fn rescan(state: State<AppState>) {
 /// `mesh/{file id}` for the viewer, `hollow/{file id}/{wall}/{sx}/{sy}/{sz}` for
 /// the hollowing preview,
 /// `segment/{file id}/{sensitivity}/{thickness|creases}/{loose|clean}` for the
-/// segmentation preview and `segment-volumes/{file id}` (POST, labels in the body)
-/// for the volumes of parts painted by hand.
+/// segmentation preview, `segment-volumes/{file id}` (POST, labels in the body)
+/// for the volumes of parts painted by hand and `split/{file id}` (POST, labels in
+/// the body) for the caps that close the cuts between parts.
 fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     let response = if let Some(hash) = path.strip_prefix("/thumb/") {
@@ -510,6 +511,8 @@ fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
         segment(&state, params)
     } else if let Some(id) = path.strip_prefix("/segment-volumes/") {
         segment_volumes(&state, id, body)
+    } else if let Some(id) = path.strip_prefix("/split/") {
+        split(&state, id, body)
     } else {
         status(StatusCode::NOT_FOUND, "")
     };
@@ -708,6 +711,61 @@ fn segment_volumes(state: &AppState, id: &str, body: &[u8]) -> tauri::http::Resu
                 .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
                 .header(header::CACHE_CONTROL, "no-store")
                 .body(text.join(",").into_bytes())
+        }
+        Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
+    }
+}
+
+/// Caps closing the cuts between the parts of a model, labelled as in the body (one
+/// little-endian `u16` per triangle). Answers, little-endian: a `u32` count of parts
+/// with caps, then for each its `u16` part, two padding bytes, a `u32` triangle count
+/// and 9 `f32` per triangle (mm, in the file's coordinates). Pairs of parts whose cut
+/// could not be closed go in the `x-open` header as `a-b,c-d`.
+fn split(state: &AppState, id: &str, body: &[u8]) -> tauri::http::Result<Response<Vec<u8>>> {
+    let Ok(id) = id.parse::<i64>() else {
+        return status(StatusCode::NOT_FOUND, "");
+    };
+    let labels: Vec<u16> = body
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes(*b))
+        .collect();
+    let location = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.file_location(id).ok().flatten());
+    let Some(location) = location else {
+        return status(StatusCode::NOT_FOUND, "model not found");
+    };
+    let caps = location
+        .read()
+        .map_err(|e| format!("cannot read file: {e}"))
+        .and_then(|data| {
+            wire::with_model(location.format, &data, |m| omo_core::split::caps(m, &labels))
+                .map_err(|e| e.to_string())
+        });
+    match caps {
+        Ok(caps) => {
+            let mut out = (caps.caps.len() as u32).to_le_bytes().to_vec();
+            for (part, positions) in &caps.caps {
+                out.extend_from_slice(&part.to_le_bytes());
+                out.extend_from_slice(&[0, 0]);
+                out.extend_from_slice(&((positions.len() / 9) as u32).to_le_bytes());
+                for c in positions {
+                    out.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            let open: Vec<String> = caps.open.iter().map(|(a, b)| format!("{a}-{b}")).collect();
+            Response::builder()
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .header(header::CONTENT_LENGTH, out.len())
+                .header(header::CACHE_CONTROL, "no-store")
+                .header("x-open", open.join(","))
+                // Lets the page read the open cuts across origins.
+                .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "x-open")
+                .body(out)
         }
         Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
     }

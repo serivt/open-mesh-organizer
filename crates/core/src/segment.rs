@@ -635,27 +635,33 @@ fn smooth(surface: &Surface, mut labels: Vec<u32>) -> Vec<u32> {
 }
 
 /// Triangles with their coinciding corners welded: who shares a corner or an edge.
-struct Surface {
+pub(crate) struct Surface {
     /// The welded corners of each triangle.
-    corners: Vec<[u32; 3]>,
+    pub corners: Vec<[u32; 3]>,
+    /// Where each welded corner is.
+    pub points: Vec<Vec3>,
     /// The triangles around each corner.
-    around: Vec<Vec<u32>>,
+    pub around: Vec<Vec<u32>>,
     /// The triangles across each triangle's edges.
-    across: Vec<Vec<u32>>,
+    pub across: Vec<Vec<u32>>,
     /// Edges shared by exactly two triangles: the two corners and the two triangles.
-    seams: Vec<[u32; 4]>,
+    pub seams: Vec<[u32; 4]>,
 }
 
 impl Surface {
-    fn weld(tris: &[Triangle]) -> Surface {
+    pub fn weld(tris: &[Triangle]) -> Surface {
         let mut ids: std::collections::HashMap<[i64; 3], u32> = std::collections::HashMap::new();
+        let mut points: Vec<Vec3> = Vec::new();
         let corners: Vec<[u32; 3]> = tris
             .iter()
             .map(|t| {
                 t.map(|v| {
                     let key = v.map(|c| (c as f64 * 1e4).round() as i64);
                     let next = ids.len() as u32;
-                    *ids.entry(key).or_insert(next)
+                    *ids.entry(key).or_insert_with(|| {
+                        points.push(v);
+                        next
+                    })
                 })
             })
             .collect();
@@ -691,6 +697,7 @@ impl Surface {
         across.par_iter_mut().for_each(|a| a.sort_unstable());
         Surface {
             corners,
+            points,
             around,
             across,
             seams,

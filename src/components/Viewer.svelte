@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { groupParts, hollowUrl, imageUrl, meshUrl, segmentUrl, segmentVolumesUrl, thumbUrl } from '../lib/api';
+  import { groupParts, hollowUrl, imageUrl, meshUrl, segmentUrl, segmentVolumesUrl, splitUrl, thumbUrl } from '../lib/api';
   import { displayName } from '../lib/format';
   import { groupColor, partColor } from '../lib/groups';
   import type { GroupInfo, HollowResult, ModelSummary, SegmentResult, SegmentSettings, Tag } from '../lib/types';
@@ -82,6 +82,13 @@
   let segmentResult = $state.raw<SegmentResult | null>(null);
   /** The part each part of the segmentation was merged into in the panel (itself when not). */
   let segmentMerges = $state.raw<number[]>([]);
+  /** The segment parts shown apart, how far, and the one shown alone. */
+  let split = $state(false);
+  let splitDistance = $state(0);
+  let splitSolo = $state<number | null>(null);
+  /** Closing the cuts in Rust, and the pairs of parts whose cut stayed open. */
+  let splitBusy = $state(false);
+  let splitOpen = $state.raw<[number, number][] | null>(null);
   /** Painting the segment parts with the brush, and the part it paints. */
   let painting = $state(false);
   let brushPart = $state(0);
@@ -222,6 +229,7 @@
     segmentMerges = [];
     painting = false;
     brushPart = 0;
+    split = false;
     segmentError = null;
     untrack(() => scene)?.setSegments(null);
     if (!ready || applied === null) {
@@ -263,9 +271,76 @@
     untrack(() => scene)?.setSegmentsVisible(on);
   });
 
-  // The brush paints only over a segmentation shown in the Segment action.
+  // Leaving the Segment action joins the parts again.
   $effect(() => {
-    const on = painting && tool === 'segment' && !together && segmentResult !== null;
+    if (tool !== 'segment') split = false;
+  });
+
+  // The parts shown apart, as far as the slider says.
+  $effect(() => {
+    const on = split && tool === 'segment' && !together && segmentResult !== null;
+    const distance = splitDistance;
+    untrack(() => scene)?.setSplit(on ? distance : null);
+    if (!on) splitSolo = null;
+  });
+
+  $effect(() => {
+    const part = splitSolo;
+    untrack(() => scene)?.setSplitSolo(part);
+  });
+
+  // Once apart, the cuts are closed in Rust, by the parts as painted and merged.
+  $effect(() => {
+    const on = split && segmentResult !== null;
+    splitOpen = null;
+    if (!on) {
+      splitBusy = false;
+      return;
+    }
+    const labels = untrack(() => scene?.segmentLabels);
+    if (!labels) return;
+    const merges = untrack(() => segmentMerges);
+    const effective = labels.map((l) => merges[l] ?? l);
+    const abort = new AbortController();
+    splitBusy = true;
+    fetch(splitUrl(untrack(() => current.id)), {
+      method: 'POST',
+      // A simple request (plain text), so the page does not ask the protocol first.
+      headers: { 'Content-Type': 'text/plain' },
+      body: effective.buffer,
+      signal: abort.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+        const open = (res.headers.get('x-open') ?? '')
+          .split(',')
+          .filter(Boolean)
+          .map((pair) => pair.split('-').map(Number) as [number, number]);
+        const buffer = await res.arrayBuffer();
+        const view = new DataView(buffer);
+        const caps = new Map<number, Float32Array>();
+        let at = 4;
+        for (let i = view.getUint32(0, true); i > 0; i--) {
+          const part = view.getUint16(at, true);
+          const triangles = view.getUint32(at + 4, true);
+          caps.set(part, new Float32Array(buffer.slice(at + 8, at + 8 + triangles * 36)));
+          at += 8 + triangles * 36;
+        }
+        scene?.setSplitCaps(caps);
+        splitOpen = open;
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) splitOpen = [];
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) splitBusy = false;
+      });
+    return () => abort.abort();
+  });
+
+  // The brush paints only over a segmentation shown in the Segment action, joined.
+  $effect(() => {
+    const on = painting && !split && tool === 'segment' && !together && segmentResult !== null;
     const brush = on ? { radius: settings.brushSize, part: brushPart, onstroke: strokeDone } : null;
     untrack(() => scene)?.setBrush(brush);
   });
@@ -650,6 +725,23 @@
         }
       }}
       onbrushsize={(value) => (settings = { ...settings, brushSize: value })}
+      {split}
+      {splitDistance}
+      splitMax={Math.max(10, Math.round(Math.hypot(...(size ?? [100, 100, 100]).map((v, i) => v * scale[i]))))}
+      {splitSolo}
+      {splitBusy}
+      {splitOpen}
+      onsplit={(on) => {
+        if (on) {
+          // About a sixth of the model's size apart, to start with.
+          const diagonal = Math.hypot(...(size ?? [100, 100, 100]).map((v, i) => v * scale[i]));
+          splitDistance = Math.round(diagonal * 0.15);
+          painting = false;
+        }
+        split = on;
+      }}
+      onsplitdistance={(value) => (splitDistance = value)}
+      onsplitsolo={(part) => (splitSolo = part)}
       width={settings.panelWidth}
       onwidth={(panelWidth) => (settings = { ...settings, panelWidth })}
       {layer}
