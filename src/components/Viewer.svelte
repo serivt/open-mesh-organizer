@@ -30,7 +30,7 @@
   import ViewerPanel from './ViewerPanel.svelte';
   import ViewerTools, { type Tool } from './ViewerTools.svelte';
   import { decode, loadMesh, type MeshData } from '../viewer/meshData';
-  import { ModelScene } from '../viewer/scene';
+  import { ModelScene, type Hole } from '../viewer/scene';
 
   interface Props {
     model: ModelSummary;
@@ -93,6 +93,9 @@
   let showCavities = $state(true);
   /** Cavities of the hollowing filled back to solid, by index. */
   let filled = $state.raw<number[]>([]);
+  /** Holes drilled in the view to drain the cavities, and the one pointed at in the panel. */
+  let holes = $state.raw<Hole[]>([]);
+  let pointedHole = $state<number | null>(null);
   /** Cavities ticked in the Fill Cavity action. */
   let selected = $state.raw<number[]>([]);
   /** Sensitivity of the segmentation applied, from 0 to 1, or null while whole; the file is never changed. */
@@ -299,6 +302,21 @@
         if (!abort.signal.aborted) segmentBusy = false;
       });
     return () => abort.abort();
+  });
+
+  // Clicks drill holes in the Drill Holes action, once there are cavities to drain.
+  $effect(() => {
+    const on = tool === 'drill' && !together && hollowResult !== null && hollowApplied !== null;
+    const diameter = settings.drillDiameter;
+    // Deep enough to reach a cavity through a wall, however it slants.
+    const depth = Math.max(10, (hollowApplied ?? 0) * 4);
+    untrack(() => scene)?.setDrill(on ? { diameter, depth, onhole: (hole) => (holes = [...holes, hole]) } : null);
+  });
+
+  $effect(() => {
+    const shown = hollowResult !== null ? holes : [];
+    const bright = tool === 'drill' ? pointedHole : null;
+    untrack(() => scene)?.setHoles(shown, bright);
   });
 
   // The check runs in Rust on the file when asked for in the Repair action.
@@ -547,7 +565,7 @@
   $effect(() => {
     // Only in the Hollow action, and while there are cavities to show.
     const open = (hollowResult?.cavities.length ?? 0) - filled.length;
-    const on = showCavities && (tool === 'hollow' || tool === 'fill') && !together && open > 0;
+    const on = showCavities && (tool === 'hollow' || tool === 'fill' || tool === 'drill') && !together && open > 0;
     untrack(() => scene)?.setCavitiesVisible(on);
   });
 
@@ -559,6 +577,7 @@
     const factors = scale;
     hollowResult = null;
     hollowError = null;
+    holes = [];
     if (!ready || wall === null) {
       untrack(() => scene)?.setHollow(null);
       hollowBusy = false;
@@ -585,6 +604,8 @@
         );
         hollowResult = { volume, cavity, cavities };
         filled = [];
+        // Holes went to the cavities of the last hollowing.
+        holes = [];
         if (sweepNext && cavity > 0) sweep();
         sweepNext = false;
       })
@@ -867,6 +888,15 @@
       {repairedShown}
       onrepairfix={() => (repairFixWanted = true)}
       onrepairedshown={(shown) => (repairedShown = shown)}
+      {holes}
+      drillDiameter={settings.drillDiameter}
+      ondrilldiameter={(value) => (settings = { ...settings, drillDiameter: value })}
+      onremovehole={(index) => {
+        holes = holes.filter((_, i) => i !== index);
+        pointedHole = null;
+      }}
+      onclearholes={() => (holes = [])}
+      onholehighlight={(index) => (pointedHole = index)}
       {segmentParts}
       segmentMerged={segmentParts.length < (segmentResult?.parts.length ?? 0)}
       onsegmenthighlight={(parts) => scene?.setSegmentHighlight(parts)}

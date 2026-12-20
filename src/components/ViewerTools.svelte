@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type Tool = 'model' | 'repair' | 'hollow' | 'fill' | 'segment';
+  export type Tool = 'model' | 'repair' | 'hollow' | 'fill' | 'drill' | 'segment';
 </script>
 
 <script lang="ts">
@@ -70,6 +70,20 @@
       <path d="M19.5 14.5c0 0-1.5 2-1.5 3a1.5 1.5 0 003 0c0-1-1.5-3-1.5-3z" />
     </svg>
     <span>Fill Cavity</span>
+  </button>
+  <button
+    class:active={tool === 'drill'}
+    onclick={() => ontool('drill')}
+    disabled={!canHollow}
+    aria-pressed={tool === 'drill'}
+    title={canHollow ? 'Drill holes to drain the cavities of the hollowing' : 'Show a single part to drill it'}
+  >
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <path d="M8 3h8v5H8z" />
+      <path d="M10 8h4v3l-2 2-2-2z" />
+      <path d="M12 13v8M10 15.5l4-1.5M10 18.5l4-1.5" />
+    </svg>
+    <span>Drill Holes</span>
   </button>
   <button
     class:active={tool === 'segment'}

@@ -110,11 +110,13 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     never slows down startup. The layer preview (`LayerSlider.svelte`, on the scene)
     only clips the model at a height and fills the section through stencil parity,
     which does not depend on winding; it is not slicing. Floating actions on the scene
-    (`ViewerTools.svelte`: Model, Repair, Hollow, Fill Cavity, Segment) pick what `ViewerPanel.svelte`
+    (`ViewerTools.svelte`: Model, Repair, Hollow, Fill Cavity, Drill Holes, Segment) pick what `ViewerPanel.svelte`
     shows: the scale, turn and hollowing previews (`ModelScene.setScale`,
     `setRotation` with three's `TransformControls` rings in the Model action, resting
     the turned model on the bed from every vertex; `setHollow`,
-    `setFilled` drops a filled cavity's run of triangles; segment parts are painted
+    `setFilled` drops a filled cavity's run of triangles; `setDrill` drills drain holes
+    on a click (normal from the triangles around the depth-picked point, raycast to
+    the first cavity wall) and `setHoles` shows them as cylinders, in the frontend only; segment parts are painted
     with `setSegments`, brought out with `setSegmentHighlight`, merged in the view
     only with `setSegmentMerges` and painted by hand with `setBrush` (surface found
     from one pixel of depth, triangles from `triangleGrid.ts`), and shown apart with

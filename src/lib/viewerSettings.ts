@@ -15,6 +15,8 @@ export interface ViewerSettings {
   segmentClean: boolean;
   /** Radius of the brush that paints segment parts, in mm. */
   brushSize: number;
+  /** Diameter of the drain holes drilled, in mm. */
+  drillDiameter: number;
 }
 
 const KEY = 'omo.viewer';
@@ -24,6 +26,7 @@ export const PANEL_WIDTH = { min: 200, max: 480, default: 240 };
 export const HOLLOW_WALL = { min: 0.5, max: 10 };
 export const SEGMENT_SENSITIVITY = { min: 0, max: 100 };
 export const BRUSH_SIZE = { min: 0.5, max: 30 };
+export const DRILL_DIAMETER = { min: 0.5, max: 10 };
 
 const DEFAULTS: ViewerSettings = {
   layerHeight: 0.05,
@@ -33,6 +36,7 @@ const DEFAULTS: ViewerSettings = {
   segmentCreases: false,
   segmentClean: false,
   brushSize: 3,
+  drillDiameter: 2,
 };
 
 export function loadViewerSettings(): ViewerSettings {
@@ -46,6 +50,7 @@ export function loadViewerSettings(): ViewerSettings {
       segmentCreases: saved?.segmentCreases === true,
       segmentClean: saved?.segmentClean === true,
       brushSize: within(saved?.brushSize, BRUSH_SIZE) ?? DEFAULTS.brushSize,
+      drillDiameter: within(saved?.drillDiameter, DRILL_DIAMETER) ?? DEFAULTS.drillDiameter,
     };
   } catch {
     return { ...DEFAULTS };

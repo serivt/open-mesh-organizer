@@ -56,6 +56,13 @@ export class ModelScene {
   private repairBox: THREE.Box3Helper | null = null;
   /** The body wears the Repair action's colors. */
   private repairPainted = false;
+  /** Drilling holes: clicks on the model drill one `diameter` mm wide, reaching cavities up to `depth` mm in. */
+  private drill: { diameter: number; depth: number; onhole: (hole: Hole) => void } | null = null;
+  private drillDownAt: { x: number; y: number } | null = null;
+  private drillAt: { x: number; y: number } | null = null;
+  private drillFrame = 0;
+  /** The holes drilled, in the model's coordinates, and the one brought out. */
+  private holes: THREE.Group | null = null;
   /** The model as repaired for the view, shown in its place in the Repair action. */
   private repaired: THREE.Mesh | null = null;
   private showRepaired = false;
@@ -169,6 +176,10 @@ export class ModelScene {
     canvas.addEventListener('pointerdown', this.brushDown);
     canvas.addEventListener('pointerup', this.brushUp);
     canvas.addEventListener('pointerleave', this.brushLeave);
+    canvas.addEventListener('pointermove', this.drillMove);
+    canvas.addEventListener('pointerdown', this.drillDown);
+    canvas.addEventListener('pointerup', this.drillUp);
+    canvas.addEventListener('pointerleave', this.drillLeave);
 
     this.resize = new ResizeObserver(() => this.fitCanvas());
     this.resize.observe(canvas.parentElement ?? canvas);
@@ -903,6 +914,10 @@ export class ModelScene {
     this.canvas.removeEventListener('pointerdown', this.brushDown);
     this.canvas.removeEventListener('pointerup', this.brushUp);
     this.canvas.removeEventListener('pointerleave', this.brushLeave);
+    this.canvas.removeEventListener('pointermove', this.drillMove);
+    this.canvas.removeEventListener('pointerdown', this.drillDown);
+    this.canvas.removeEventListener('pointerup', this.drillUp);
+    this.canvas.removeEventListener('pointerleave', this.drillLeave);
     this.gizmo.dispose();
     this.clearModel();
     for (const mesh of [this.cap, this.ring]) {
@@ -1002,7 +1017,7 @@ export class ModelScene {
     const [px, py] = [x - rect.left, y - rect.top];
     if (px < 0 || py < 0 || px >= rect.width || py >= rect.height) return null;
 
-    const hidden = [this.cap, this.ring, this.bed].filter((o) => o?.visible) as THREE.Object3D[];
+    const hidden = [this.cap, this.ring, this.bed, this.holes].filter((o) => o?.visible) as THREE.Object3D[];
     for (const o of hidden) o.visible = false;
     const clear = this.renderer.getClearColor(new THREE.Color());
     const alpha = this.renderer.getClearAlpha();
@@ -1028,6 +1043,176 @@ export class ModelScene {
     return ndc.unproject(this.camera);
   }
 
+  /**
+   * Starts drilling holes: a click on the model (not a drag, which still turns it)
+   * drills one `diameter` mm wide straight in from the surface and calls `onhole`
+   * with it; the ring shows where. Null stops.
+   */
+  setDrill(drill: { diameter: number; depth: number; onhole: (hole: Hole) => void } | null) {
+    this.drill = drill;
+    this.canvas.style.cursor = drill ? 'crosshair' : this.brush ? 'crosshair' : '';
+    if (!drill) {
+      this.ring.visible = false;
+      this.requestRender();
+    } else if (this.drillAt) {
+      this.drillStep();
+    }
+  }
+
+  /** Shows the holes drilled, in the model's coordinates; `bright` stands out, the rest dim. */
+  setHoles(holes: Hole[], bright: number | null = null) {
+    if (this.holes) {
+      this.holes.parent?.remove(this.holes);
+      for (const mesh of this.holes.children as THREE.Mesh[]) {
+        mesh.geometry.dispose();
+        (mesh.material as THREE.Material).dispose();
+      }
+      this.holes = null;
+    }
+    if (holes.length > 0 && this.model) {
+      this.holes = new THREE.Group();
+      const up = new THREE.Vector3(0, 1, 0);
+      holes.forEach((hole, i) => {
+        const dir = new THREE.Vector3(...hole.dir);
+        // From just outside the surface down to where it stops.
+        const from = new THREE.Vector3(...hole.at).addScaledVector(dir, -HOLE_LIP);
+        const length = hole.length + HOLE_LIP;
+        const mesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(hole.diameter / 2, hole.diameter / 2, length, 32),
+          new THREE.MeshStandardMaterial({
+            color: hole.cavity === null ? HOLE_BLIND : i === bright ? HOLE_BRIGHT : HOLE_COLOR,
+            roughness: 0.9,
+            clippingPlanes: [this.clip],
+          }),
+        );
+        mesh.position.copy(from).addScaledVector(dir, length / 2);
+        mesh.quaternion.setFromUnitVectors(up, dir);
+        this.holes!.add(mesh);
+      });
+      this.model.add(this.holes);
+    }
+    this.requestRender();
+  }
+
+  private drillMove = (e: PointerEvent) => {
+    if (!this.drill) return;
+    this.drillAt = { x: e.clientX, y: e.clientY };
+    if (!this.drillFrame) {
+      this.drillFrame = requestAnimationFrame(() => {
+        this.drillFrame = 0;
+        this.drillStep();
+      });
+    }
+  };
+
+  private drillDown = (e: PointerEvent) => {
+    if (this.drill && e.button === 0) this.drillDownAt = { x: e.clientX, y: e.clientY };
+  };
+
+  private drillUp = (e: PointerEvent) => {
+    const down = this.drillDownAt;
+    this.drillDownAt = null;
+    const drill = this.drill;
+    // A drag turns the model; only a click drills.
+    if (!drill || !down || e.button !== 0 || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+    const spot = this.drillSpot(e.clientX, e.clientY);
+    if (spot) drill.onhole(this.drillFrom(spot.point, spot.normal, drill));
+  };
+
+  private drillLeave = () => {
+    if (!this.drill) return;
+    this.drillAt = null;
+    this.ring.visible = false;
+    this.requestRender();
+  };
+
+  private drillStep() {
+    const drill = this.drill;
+    const spot = drill && this.drillAt ? this.drillSpot(this.drillAt.x, this.drillAt.y) : null;
+    if (!drill || !spot) {
+      this.ring.visible = false;
+      this.requestRender();
+      return;
+    }
+    // Lying on the surface, the size of the hole.
+    this.ring.position.copy(spot.point).addScaledVector(spot.normal, 0.05);
+    this.ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), spot.normal);
+    this.ring.scale.setScalar(drill.diameter / 2);
+    this.ring.visible = true;
+    this.requestRender();
+  }
+
+  /**
+   * The point of the model under the pointer and the surface's normal there,
+   * facing the camera, in world coordinates: the mean of the triangles' normals
+   * around the point, so a hole goes in square to the surface, not to a facet.
+   */
+  private drillSpot(x: number, y: number): { point: THREE.Vector3; normal: THREE.Vector3 } | null {
+    const body = this.body;
+    const point = this.surfaceAt(x, y);
+    if (!body || !point || !this.drill) return null;
+    const positions = body.geometry.getAttribute('position').array as Float32Array;
+    this.triangleGrid ??= new TriangleGrid(positions);
+    body.updateWorldMatrix(true, false);
+    const local = body.worldToLocal(point.clone());
+    const toCamera = this.camera.position.clone().sub(point);
+    const normals = new THREE.Matrix3().getNormalMatrix(body.matrixWorld);
+    const sum = new THREE.Vector3();
+    const [a, b, c, n] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+    const reach = Math.max(this.drill.diameter / 2, 0.3);
+    for (const radius of [reach, reach * 4]) {
+      this.triangleGrid.near(local.toArray() as [number, number, number], radius, this.scale.toArray() as [number, number, number], (t) => {
+        a.fromArray(positions, t * 9);
+        b.fromArray(positions, t * 9 + 3);
+        c.fromArray(positions, t * 9 + 6);
+        // Area-weighted, as the cross product's length is twice the area.
+        n.subVectors(b, a).cross(c.sub(a)).applyMatrix3(normals);
+        sum.addScaledVector(n, n.dot(toCamera) < 0 ? -1 : 1);
+      });
+      if (sum.lengthSq() > 0) break;
+    }
+    if (sum.lengthSq() === 0) return null;
+    return { point, normal: sum.normalize() };
+  }
+
+  /**
+   * A hole drilled at `point` (world) straight in against `normal`: it goes on to the
+   * first cavity of the hollowing within `depth` mm and just into it, or `depth` mm
+   * deep when none is that close. Given in the model's coordinates.
+   */
+  private drillFrom(point: THREE.Vector3, normal: THREE.Vector3, drill: { diameter: number; depth: number }): Hole {
+    const inward = normal.clone().negate();
+    let length = drill.depth;
+    let cavity: number | null = null;
+    if (this.hollow) {
+      this.hollow.updateWorldMatrix(true, false);
+      const caster = new THREE.Raycaster(point.clone().addScaledVector(inward, 1e-3), inward, 0, drill.depth);
+      const material = this.hollow.material as THREE.Material;
+      const side = material.side;
+      // Cavity walls face either way.
+      material.side = THREE.DoubleSide;
+      const hit = caster.intersectObject(this.hollow, false)[0];
+      material.side = side;
+      if (hit?.faceIndex != null) {
+        length = hit.distance + HOLE_INTO_CAVITY;
+        let first = 0;
+        cavity = this.runs.find((run) => (first += run.triangles) > hit.faceIndex!)?.cavity ?? null;
+      }
+    }
+    const model = this.model!;
+    model.updateWorldMatrix(true, false);
+    const at = model.worldToLocal(point.clone());
+    const end = model.worldToLocal(point.clone().addScaledVector(inward, length));
+    const dir = end.clone().sub(at);
+    return {
+      at: at.toArray() as [number, number, number],
+      dir: dir.clone().normalize().toArray() as [number, number, number],
+      length: dir.length(),
+      diameter: drill.diameter,
+      cavity,
+    };
+  }
+
   /** Paints the triangles of the model within `radius` mm of `point` into `part`. */
   private paintAt(point: THREE.Vector3, radius: number, part: number) {
     const body = this.body;
@@ -1051,6 +1236,7 @@ export class ModelScene {
     this.clearSplit();
     this.setRepair(null);
     this.setRepaired(null);
+    this.setHoles([]);
     if (this.model) {
       this.scene.remove(this.model);
       for (const child of this.model.children as THREE.Mesh[]) disposeMesh(child);
@@ -1130,6 +1316,26 @@ function openCavities(
   }
   return { data: { ...data, triangles: total, positions }, runs };
 }
+
+/**
+ * A hole drilled in the view: from `at` on the surface `length` along `dir` (unit),
+ * in the model's coordinates; `cavity` is the cavity of the hollowing it drains.
+ */
+export interface Hole {
+  at: [number, number, number];
+  dir: [number, number, number];
+  length: number;
+  diameter: number;
+  cavity: number | null;
+}
+
+/** How far a hole starts outside the surface, so its mouth shows, and goes on into the cavity, in mm. */
+const HOLE_LIP = 0.3;
+const HOLE_INTO_CAVITY = 0.5;
+const HOLE_COLOR = 0x1c2026;
+const HOLE_BRIGHT = 0xffd60a;
+/** A hole that reaches no cavity. */
+const HOLE_BLIND = 0xe5484d;
 
 /** Problem triangles, edges and the box around a shell in the Repair action. */
 const PROBLEM = new THREE.Color(0xe5484d);

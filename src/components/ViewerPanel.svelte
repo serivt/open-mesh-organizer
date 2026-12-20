@@ -2,9 +2,9 @@
   // Viewer side panel with the settings of the action picked on the scene: the
   // model's scale and layer, or its hollowing. The layer slider itself sits on the
   // scene. Scaling and hollowing only change the view: the file is never touched.
-  import { BRUSH_SIZE, HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH, SEGMENT_SENSITIVITY } from '../lib/viewerSettings';
+  import { BRUSH_SIZE, DRILL_DIAMETER, HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH, SEGMENT_SENSITIVITY } from '../lib/viewerSettings';
   import type { HollowResult, RepairFix, RepairResult, SegmentResult, SegmentSettings } from '../lib/types';
-  import { cavityColor, segmentColor } from '../viewer/scene';
+  import { cavityColor, segmentColor, type Hole } from '../viewer/scene';
   import type { Tool } from './ViewerTools.svelte';
 
   interface Props {
@@ -115,6 +115,14 @@
     repairedShown: boolean;
     onrepairfix: () => void;
     onrepairedshown: (shown: boolean) => void;
+    /** Holes drilled to drain the cavities, the width of the next ones, in mm. */
+    holes: Hole[];
+    drillDiameter: number;
+    ondrilldiameter: (value: number) => void;
+    onremovehole: (index: number) => void;
+    onclearholes: () => void;
+    /** Brings out one hole in the scene; null shows all alike. */
+    onholehighlight: (index: number | null) => void;
     /** Width in px; dragging the left edge changes it. */
     width: number;
     onwidth: (width: number) => void;
@@ -195,6 +203,12 @@
     repairedShown,
     onrepairfix,
     onrepairedshown,
+    holes,
+    drillDiameter,
+    ondrilldiameter,
+    onremovehole,
+    onclearholes,
+    onholehighlight,
     width,
     onwidth,
   }: Props = $props();
@@ -321,6 +335,26 @@
   });
 
   $effect(() => onselect(checked));
+
+  /** Holes into each open cavity; a hole into a filled one drains nothing. */
+  const drains = $derived.by(() => {
+    const count = new Map<number, number>();
+    for (const hole of holes) {
+      if (hole.cavity !== null && !filled.includes(hole.cavity)) count.set(hole.cavity, (count.get(hole.cavity) ?? 0) + 1);
+    }
+    return count;
+  });
+  const undrained = $derived(openCavities.filter((c) => !drains.has(c.index)).length);
+
+  function setDrillDiameter(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const value = Number(input.value);
+    const clamped = Number.isFinite(value)
+      ? Math.min(DRILL_DIAMETER.max, Math.max(DRILL_DIAMETER.min, value))
+      : drillDiameter;
+    input.value = String(clamped);
+    if (clamped !== drillDiameter) ondrilldiameter(clamped);
+  }
 
   function toggleChecked(index: number, on: boolean) {
     checked = on ? [...checked, index] : checked.filter((i) => i !== index);
@@ -962,6 +996,87 @@
         {/if}
         <p class="note">Only the view changes; the file stays as it is.</p>
       </section>
+    {:else if tool === 'drill'}
+      <section>
+        <h4>Drill Holes</h4>
+        {#if hollowBusy}
+          <p class="note">Hollowing…</p>
+        {:else if openCavities.length === 0}
+          <p class="note empty">
+            {hollowApplied === null
+              ? 'No cavities to drain. Hollow the model first.'
+              : 'No cavities left: nothing to drain.'}
+          </p>
+        {:else}
+          <label class="row">
+            <span>Diameter</span>
+            <span class="value">
+              <input
+                type="number"
+                min={DRILL_DIAMETER.min}
+                max={DRILL_DIAMETER.max}
+                step="0.1"
+                value={drillDiameter}
+                onchange={setDrillDiameter}
+              />
+              <span class="unit">mm</span>
+            </span>
+          </label>
+          <p class="note">Click the model to drill a hole straight in; dragging still turns it.</p>
+          {#if holes.length > 0}
+            <div class="heading cavities-heading">
+              <h4>Holes ({holes.length})</h4>
+              <button class="toggle" onclick={onclearholes} title="Remove every hole">Clear</button>
+            </div>
+            <ul class="cavities" onmouseleave={() => onholehighlight(null)}>
+              {#each holes as hole, i (i)}
+                {@const draining = hole.cavity !== null && !filled.includes(hole.cavity)}
+                <li class="part" onmouseenter={() => onholehighlight(i)}>
+                  <span
+                    class="swatch round"
+                    style:background={draining ? cavityColor(hole.cavity!) : 'var(--danger)'}
+                  ></span>
+                  <span>Hole {i + 1}</span>
+                  <span class="amount" class:warn={!draining}>
+                    {draining ? `Cavity ${hole.cavity! + 1}` : 'no cavity'}
+                  </span>
+                  <button class="solo" onclick={() => onremovehole(i)} title="Remove this hole">×</button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <div class="heading cavities-heading">
+            <h4>Cavities ({openCavities.length})</h4>
+            <button
+              class="toggle"
+              class:on={showCavities}
+              onclick={() => oncavities(!showCavities)}
+              aria-pressed={showCavities}
+              title="See through the model to the cavities"
+            >
+              {showCavities ? 'Hide' : 'Show'}
+            </button>
+          </div>
+          <ul class="cavities">
+            {#each openCavities as cavity (cavity.index)}
+              {@const count = drains.get(cavity.index) ?? 0}
+              <li>
+                <span class="swatch" style:background={cavityColor(cavity.index)}></span>
+                <span>Cavity {cavity.index + 1}</span>
+                <span class="amount" class:warn={count === 0}>
+                  {count === 0 ? 'no hole' : `${count} ${count === 1 ? 'hole' : 'holes'}`}
+                </span>
+              </li>
+            {/each}
+          </ul>
+          <p class="note" class:warn={undrained > 0}>
+            {undrained > 0
+              ? `${undrained} ${undrained === 1 ? 'cavity has' : 'cavities have'} no hole: resin stays trapped.`
+              : 'Every cavity drains.'} Two holes per cavity let air in as the resin drains.
+          </p>
+        {/if}
+        <p class="note">Only the view changes; the file stays as it is.</p>
+      </section>
     {:else}
       <section>
         <h4>Fill Cavity</h4>
@@ -1258,6 +1373,10 @@
     height: 10px;
     flex: none;
     border-radius: 2px;
+  }
+
+  .swatch.round {
+    border-radius: 50%;
   }
 
   .part {
