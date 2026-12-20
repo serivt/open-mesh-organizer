@@ -12,7 +12,7 @@ use omo_core::images::{self, ImageStore};
 use omo_core::mesh::wire;
 use omo_core::scan::indexer::{Events, Indexer};
 use omo_core::thumbs::{ThumbCache, mime_type};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
@@ -463,6 +463,131 @@ fn trash_file(path: &Path) -> Result<(), trash::Error> {
         trash.set_delete_method(DeleteMethod::NsFileManager);
     }
     trash.delete(path)
+}
+
+/// The viewer's changes to save, in the file's coordinates (`omo_core::export::Edits`).
+#[derive(Deserialize)]
+struct SaveEdits {
+    repaired: bool,
+    hollow: Option<SaveHollow>,
+    holes: Vec<SaveHole>,
+    scale: [f32; 3],
+    rotation: [f32; 3],
+}
+
+#[derive(Deserialize)]
+struct SaveHollow {
+    wall: f32,
+    filled: Vec<usize>,
+}
+
+#[derive(Deserialize)]
+struct SaveHole {
+    at: [f32; 3],
+    dir: [f32; 3],
+    length: f32,
+    diameter: f32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Saved {
+    /// File name saved to.
+    name: String,
+    /// Holes that could not be cut and were left out.
+    failed_holes: usize,
+}
+
+/// Saves a model with the viewer's changes made: over the model itself, or as a
+/// copy where the user picks in the save dialog, which opens in the model's folder.
+/// None when the dialog is cancelled. Writes STL, 3MF or OBJ.
+#[tauri::command(async)]
+fn save_model(
+    app: AppHandle,
+    state: State<AppState>,
+    id: i64,
+    edits: SaveEdits,
+    copy: bool,
+) -> CmdResult<Option<Saved>> {
+    use omo_core::mesh::Format;
+    let location = location(&state, id)?;
+    let writable = |f: Option<Format>| matches!(f, Some(Format::Stl | Format::ThreeMf | Format::Obj));
+    let target = if copy {
+        let shown = location
+            .entry
+            .as_deref()
+            .map_or(location.path.as_path(), Path::new);
+        let stem = shown.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
+        let ext = if writable(Format::from_path(shown)) {
+            shown.extension().and_then(|e| e.to_str()).unwrap_or("stl")
+        } else {
+            "stl"
+        };
+        let mut picker = app
+            .dialog()
+            .file()
+            .set_title("Save a copy")
+            .set_file_name(format!("{stem} (edited).{ext}"))
+            .add_filter("STL", &["stl"])
+            .add_filter("3MF", &["3mf"])
+            .add_filter("OBJ", &["obj"]);
+        if let Some(folder) = location.path.parent() {
+            picker = picker.set_directory(folder);
+        }
+        let Some(picked) = picker.blocking_save_file() else {
+            return Ok(None);
+        };
+        picked.into_path().map_err(err)?
+    } else {
+        if location.entry.is_some() {
+            return Err("models inside an archive can only be saved as a copy".into());
+        }
+        location.path.clone()
+    };
+    let format = Format::from_path(&target);
+    if !writable(format) {
+        return Err(if copy {
+            "save as .stl, .3mf or .obj".into()
+        } else {
+            "this format can only be saved as a copy (.stl, .3mf or .obj)".into()
+        });
+    }
+    let edits = omo_core::export::Edits {
+        repaired: edits.repaired,
+        hollow: edits.hollow.map(|h| omo_core::export::Hollowing {
+            wall: h.wall,
+            filled: h.filled,
+        }),
+        holes: edits
+            .holes
+            .into_iter()
+            .map(|h| omo_core::export::Hole {
+                at: h.at,
+                dir: h.dir,
+                length: h.length,
+                diameter: h.diameter,
+            })
+            .collect(),
+        scale: edits.scale,
+        rotation: edits.rotation,
+    };
+    let data = location
+        .read()
+        .map_err(|e| format!("cannot read the model: {e}"))?;
+    let (mesh, failed_holes) =
+        wire::with_model(location.format, &data, |m| omo_core::export::apply(m, &edits)).map_err(err)?;
+    let bytes = match format {
+        Some(Format::ThreeMf) => omo_core::export::write_3mf(&mesh),
+        Some(Format::Obj) => omo_core::export::write_obj(&mesh),
+        _ => omo_core::export::write_stl(&mesh),
+    };
+    omo_core::files::save(&target, &bytes)?;
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
+    Ok(Some(Saved { name, failed_holes }))
 }
 
 #[tauri::command]
@@ -994,6 +1119,7 @@ pub fn run() {
             reveal_folder,
             rename_model,
             trash_models,
+            save_model,
             format_counts,
             list_tags,
             folder_tag_targets,

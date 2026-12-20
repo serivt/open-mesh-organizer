@@ -11,9 +11,13 @@
     /** False while several parts are shown together. */
     canHollow: boolean;
     ontool: (tool: Tool) => void;
+    /** False while no single model is on screen. */
+    canSave: boolean;
+    /** Opens the dialog to save the changes; not an action of its own. */
+    onsave: () => void;
   }
 
-  let { tool, canHollow, ontool }: Props = $props();
+  let { tool, canHollow, canSave, ontool, onsave }: Props = $props();
 </script>
 
 <div class="tools" role="toolbar" aria-label="Actions">
@@ -99,6 +103,17 @@
     </svg>
     <span>Segment</span>
     <span class="beta">beta</span>
+  </button>
+  <button
+    onclick={onsave}
+    disabled={!canSave}
+    title={canSave ? 'Save the changes, over the file or as a copy' : 'Show a single part to save it'}
+  >
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <path d="M5 4h11l3 3v12a1 1 0 01-1 1H6a1 1 0 01-1-1V4z" />
+      <path d="M8 4v5h7V4M8 20v-6h8v6" />
+    </svg>
+    <span>Save</span>
   </button>
 </div>
 

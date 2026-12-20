@@ -375,6 +375,15 @@ fn trim_flaps(tris: &mut Vec<Triangle>) -> (usize, Surface, HashMap<(u32, u32), 
     }
 }
 
+/// Patches closing every hole of `tris`, facing as the triangles around them.
+pub(crate) fn patches(tris: &[Triangle]) -> Vec<Triangle> {
+    if tris.is_empty() {
+        return Vec::new();
+    }
+    let (surface, uses) = open_edges_of(tris);
+    close_holes(&surface, &uses).into_iter().flatten().collect()
+}
+
 /// Patches for every hole: each run of open edges followed against the way its
 /// triangle runs it, so the patch faces the same way, and filled with the
 /// least-area triangulation.

@@ -7,6 +7,7 @@
     meshUrl,
     repairFixUrl,
     repairUrl,
+    saveModel,
     segmentUrl,
     segmentVolumesUrl,
     splitUrl,
@@ -21,6 +22,7 @@
     RepairFix,
     RepairResult,
     SegmentResult,
+    SaveEdits,
     SegmentSettings,
     Tag,
   } from '../lib/types';
@@ -28,9 +30,10 @@
   import LayerSlider from './LayerSlider.svelte';
   import TagChips from './TagChips.svelte';
   import ViewerPanel from './ViewerPanel.svelte';
+  import SaveDialog from './SaveDialog.svelte';
   import ViewerTools, { type Tool } from './ViewerTools.svelte';
   import { decode, loadMesh, type MeshData } from '../viewer/meshData';
-  import { ModelScene, type Hole } from '../viewer/scene';
+  import { MAX_CUT_HOLES, ModelScene, type Hole } from '../viewer/scene';
   import type { PoolSpot } from '../viewer/pooling';
 
   interface Props {
@@ -94,6 +97,8 @@
   let showCavities = $state(true);
   /** Cavities of the hollowing filled back to solid, by index. */
   let filled = $state.raw<number[]>([]);
+  /** The dialog asking how to save the changes is open. */
+  let saving = $state(false);
   /** Holes drilled in the view to drain the cavities, and the one pointed at in the panel. */
   let holes = $state.raw<Hole[]>([]);
   let pointedHole = $state<number | null>(null);
@@ -745,6 +750,56 @@
     return () => abort.abort();
   });
 
+  /** The changes on screen, as they would be saved. */
+  const saveEdits = $derived.by((): SaveEdits => {
+    const hollowed = hollowApplied !== null && hollowResult !== null && hollowResult.cavity > 0;
+    return {
+      repaired: repairFix !== null && repairedShown,
+      hollow: hollowed ? { wall: hollowApplied!, filled } : null,
+      // Only holes cut through (Apply) into a cavity, as the view shows them.
+      holes:
+        hollowed && holesCut
+          ? holes
+              .filter((h) => h.cavity !== null && !filled.includes(h.cavity))
+              .slice(0, MAX_CUT_HOLES)
+              .map(({ at, dir, length, diameter }) => ({ at, dir, length, diameter }))
+          : [],
+      scale: scale as [number, number, number],
+      rotation,
+    };
+  });
+
+  /** The changes in words, for the save dialog. */
+  const saveChanges = $derived.by(() => {
+    const e = saveEdits;
+    const lines: string[] = [];
+    if (e.repaired) lines.push('Repaired');
+    if (e.hollow) {
+      const open = (hollowResult?.cavities.length ?? 0) - e.hollow.filled.length;
+      lines.push(`Hollowed with ${e.hollow.wall} mm walls (${open} ${open === 1 ? 'cavity' : 'cavities'})`);
+    }
+    if (e.holes.length > 0) lines.push(`${e.holes.length} drain ${e.holes.length === 1 ? 'hole' : 'holes'} cut`);
+    if (e.scale.some((f) => f !== 1)) lines.push(`Scaled to ${e.scale.map((f) => `${Math.round(f * 1000) / 10}%`).join(' × ')}`);
+    if (e.rotation.some((d) => d !== 0)) lines.push(`Turned ${e.rotation.map((d) => `${d}°`).join(', ')} (X, Y, Z)`);
+    return lines;
+  });
+
+  /** Why the model cannot be saved over, if it cannot. */
+  const saveOverReason = $derived(
+    current.archive !== null
+      ? 'It is inside an archive: it can only be saved as a copy.'
+      : current.format === 'ctp' || current.format === 'blend'
+        ? `A .${current.format} file cannot be written: it can only be saved as a copy (.stl, .3mf or .obj).`
+        : null,
+  );
+
+  async function save(copy: boolean) {
+    const saved = await saveModel(current.id, saveEdits, copy);
+    // Saved over: the file is the changed model now, so it opens afresh.
+    if (saved && !copy) current = { ...current };
+    return saved;
+  }
+
   function step(delta: number) {
     if (parts.length < 2) return;
     together = false;
@@ -874,7 +929,13 @@
         <div class="center error">{error}</div>
       {/if}
       <LayerSlider {layer} count={loading || error ? 0 : layerCount} onlayer={setLayer} />
-      <ViewerTools tool={together ? 'model' : tool} canHollow={!together} ontool={(next) => (tool = next)} />
+      <ViewerTools
+        tool={together ? 'model' : tool}
+        canHollow={!together}
+        canSave={!together && !loading && !error}
+        ontool={(next) => (tool = next)}
+        onsave={() => (saving = true)}
+      />
     </div>
 
     <ViewerPanel
@@ -1082,6 +1143,16 @@
       </aside>
     {/if}
   </div>
+
+  {#if saving}
+    <SaveDialog
+      name={current.name}
+      changes={saveChanges}
+      overReason={saveOverReason}
+      onsave={save}
+      onclose={() => (saving = false)}
+    />
+  {/if}
 
   {#if zoomed !== null && guides[zoomed]}
     <div class="zoom" role="presentation" onclick={() => (zoomed = null)}>

@@ -1,6 +1,7 @@
-//! Renaming a model in place. With moving to the trash (`trash_models` in the shell)
-//! it is the only change the app makes to user files, and only when the user asks.
-//! Errors are messages meant for the user.
+//! Renaming a model in place and saving the viewer's changes (Save, over the model
+//! or as a copy where the user picks). With moving to the trash (`trash_models` in
+//! the shell) these are the only changes the app makes to user files, and only when
+//! the user asks. Errors are messages meant for the user.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -76,6 +77,21 @@ fn has_entry(dir: &Path, name: &str) -> bool {
     fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| e.file_name() == name))
 }
 
+/// Writes `data` to `path`, replacing what is there: written next to it first and
+/// moved into place, so a failure halfway never leaves a broken model.
+pub fn save(path: &Path, data: &[u8]) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("the file name is not valid UTF-8")?;
+    let temp = path.with_file_name(format!(".{name}.saving"));
+    let written = fs::write(&temp, data).and_then(|()| fs::rename(&temp, path));
+    written.map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        format!("cannot save {name}: {e}")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,6 +101,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn saving_replaces_the_file_and_leaves_nothing_else() {
+        let dir = temp_dir("save");
+        let path = dir.join("a.stl");
+        fs::write(&path, "old").unwrap();
+        save(&path, b"new").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -257,6 +257,23 @@ export interface RepairResult {
   duplicate: number;
 }
 
+/** The viewer's changes to save, in the file's coordinates. */
+export interface SaveEdits {
+  /** Start from the model as the Repair action repaired it. */
+  repaired: boolean;
+  hollow: { wall: number; filled: number[] } | null;
+  holes: { at: [number, number, number]; dir: [number, number, number]; length: number; diameter: number }[];
+  scale: [number, number, number];
+  /** Degrees about X, Y and Z, in that order. */
+  rotation: [number, number, number];
+}
+
+export interface SavedModel {
+  name: string;
+  /** Holes that could not be cut and were left out. */
+  failedHoles: number;
+}
+
 /** The model repaired for the view: what was done and what is left. */
 export interface RepairFix {
   fixed: { shells: number; triangles: number; flipped: number; holes: number };

@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ask, open } from '@tauri-apps/plugin-dialog';
 import { isWindows } from './platform';
-import type { App, DuplicateStats, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Progress, Root, SegmentSettings, Tag, TagTarget } from './types';
+import type { App, DuplicateStats, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Progress, Root, SavedModel, SaveEdits, SegmentSettings, Tag, TagTarget } from './types';
 
 export const listRoots = () => invoke<Root[]>('list_roots');
 export const addRoot = (path: string) => invoke<Root>('add_root', { path });
@@ -25,6 +25,12 @@ export const openWith = (appId: number, ids: number[]) => invoke<void>('open_wit
 export const revealModel = (id: number) => invoke<void>('reveal_model', { id });
 export const revealFolder = (rootId: number, dir: string) => invoke<void>('reveal_folder', { rootId, dir });
 export const renameModel = (id: number, name: string) => invoke<void>('rename_model', { id, name });
+/**
+ * Saves a model with the viewer's changes: over it, or as a copy picked in the save
+ * dialog (null when cancelled).
+ */
+export const saveModel = (id: number, edits: SaveEdits, copy: boolean) =>
+  invoke<SavedModel | null>('save_model', { id, edits, copy });
 /** Moves models to the system trash; returns how many were moved. */
 export const trashModels = (ids: number[]) => invoke<number>('trash_models', { ids });
 

@@ -8,9 +8,12 @@ It should open instantly and do a few things well.
 
 - Never import, copy or move user files into the app. Only read the folders the user
   points at. The only exceptions, always explicit user actions: renaming a model in
-  place (never replacing another file) and moving models to the system trash (after
-  confirmation, never a permanent delete). Both live in `crates/core/src/files.rs` and
-  `trash_models`; nothing else may change user files.
+  place (never replacing another file), moving models to the system trash (after
+  confirmation, never a permanent delete) and saving the viewer's changes (Save, after
+  confirmation: over the model, or as a copy where the user picks in the system's
+  save dialog; written next to it and moved into place). They live in
+  `crates/core/src/files.rs`, `trash_models` and `save_model`; nothing else may change
+  user files.
 - No accounts, no cloud, no telemetry. Everything is local.
 - Apart from those actions, the app writes only its own SQLite index (`index.sqlite`),
   the thumbnail cache (`thumbs/`), copies of the guide images the user picks for
@@ -90,6 +93,12 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     `split::fill_minimal`, then shells inside others and specks removed; served as
     `repair-fix/{id}` (a wire mesh; `x-fixed`, `x-after`). View only, never written
     to a file.
+  - `export.rs` the viewer's changes made for real, for Save: repaired, hollowed
+    (cavity walls tidied: corners within 1 µm merged, slivers dropped, gaps patched),
+    drain holes cut (triangles inside each cylinder removed, the two loops left
+    joined by angle around the axis), scaled, turned and rested on the bed; writers
+    for binary STL, OBJ (Y up) and 3MF (stored zip). `save_model` in the shell writes
+    over the model (not in archives, not `.ctp`/`.blend`) or where the save dialog says.
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` guide images of groups (`group_images`) and models (`file_images`):
@@ -110,7 +119,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     never slows down startup. The layer preview (`LayerSlider.svelte`, on the scene)
     only clips the model at a height and fills the section through stencil parity,
     which does not depend on winding; it is not slicing. Floating actions on the scene
-    (`ViewerTools.svelte`: Model, Repair, Hollow, Fill Cavity, Drill Holes, Segment) pick what `ViewerPanel.svelte`
+    (`ViewerTools.svelte`: Model, Repair, Hollow, Fill Cavity, Drill Holes, Segment, and
+    Save, which opens `SaveDialog.svelte`) pick what `ViewerPanel.svelte`
     shows: the scale, turn and hollowing previews (`ModelScene.setScale`,
     `setRotation` with three's `TransformControls` rings in the Model and Drill Holes actions, resting
     the turned model on the bed from every vertex; `setHollow`,

@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod db;
+pub mod export;
 pub mod files;
 pub mod hollow;
 pub mod images;
