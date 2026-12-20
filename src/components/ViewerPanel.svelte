@@ -92,6 +92,11 @@
     splitBusy: boolean;
     /** Pairs of parts whose cut stayed open; null until known. */
     splitOpen: [number, number][] | null;
+    /** Cuts moved onto a plane and capped as they bend, to close them. */
+    splitMoved: number;
+    splitCurved: number;
+    /** Why the cuts could not be closed, if they could not. */
+    splitError: string | null;
     onsplit: (mode: 'none' | 'apart' | 'together') => void;
     onsplitdistance: (value: number) => void;
     onsplitsolo: (part: number | null) => void;
@@ -158,6 +163,9 @@
     splitSolo,
     splitBusy,
     splitOpen,
+    splitMoved,
+    splitCurved,
+    splitError,
     onsplit,
     onsplitdistance,
     onsplitsolo,
@@ -692,17 +700,33 @@
             {#if splitSolo !== null}
               <button onclick={() => onsplitsolo(null)} title="Show every part again">Show all</button>
             {/if}
-            <p class="note" class:warn={splitOpen !== null && splitOpen.length > 0}>
+            <p
+              class="note"
+              class:warn={splitError !== null || (splitOpen !== null && splitOpen.length > 0)}
+            >
               {#if splitBusy}
                 Closing the cuts…
+              {:else if splitError !== null}
+                Could not close the cuts: {splitError}
               {:else if splitOpen === null}
                 Open cuts · preview only.
-              {:else if splitOpen.length === 0}
-                {segmentParts.length} separate objects, every cut closed · preview only.
               {:else}
-                {splitOpen.length} {splitOpen.length === 1 ? 'cut' : 'cuts'} left open (between parts {splitOpen
-                  .map(([a, b]) => `${a + 1}–${b + 1}`)
-                  .join(', ')}): their border branches or bends too much to close.
+                {#if splitOpen.length === 0}
+                  Every cut closed.
+                {:else}
+                  {splitOpen.length} {splitOpen.length === 1 ? 'cut' : 'cuts'} left open (between parts {splitOpen
+                    .map(([a, b]) => `${a + 1}–${b + 1}`)
+                    .join(', ')}): the model has a hole there.
+                {/if}
+                {#if splitMoved > 0}
+                  {splitMoved} {splitMoved === 1 ? 'cut was' : 'cuts were'} moved onto a plane to close {splitMoved === 1
+                    ? 'it'
+                    : 'them'}.
+                {/if}
+                {#if splitCurved > 0}
+                  {splitCurved} {splitCurved === 1 ? 'cut is' : 'cuts are'} capped curved.
+                {/if}
+                Preview only.
               {/if}
             </p>
           {/if}

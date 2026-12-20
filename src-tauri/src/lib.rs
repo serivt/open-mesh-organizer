@@ -717,10 +717,14 @@ fn segment_volumes(state: &AppState, id: &str, body: &[u8]) -> tauri::http::Resu
 }
 
 /// Caps closing the cuts between the parts of a model, labelled as in the body (one
-/// little-endian `u16` per triangle). Answers, little-endian: a `u32` count of parts
-/// with caps, then for each its `u16` part, two padding bytes, a `u32` triangle count
-/// and 9 `f32` per triangle (mm, in the file's coordinates). Pairs of parts whose cut
-/// could not be closed go in the `x-open` header as `a-b,c-d`.
+/// little-endian `u16` per triangle). Answers, little-endian: a `u32` count of
+/// triangles relabelled (0, or every triangle when some cut was moved onto a plane)
+/// and that many `u16` parts (`0xffff` for triangles cut through), padded to 4
+/// bytes; then a `u32` count of parts with extra triangles and for each its `u16`
+/// part, two padding bytes, a `u32` triangle count and 9 `f32` per triangle (caps
+/// and pieces of the triangles cut through, mm, in the file's coordinates). Pairs of
+/// parts whose cut could not be closed go in the `x-open` header as `a-b,c-d`;
+/// `x-moved` and `x-curved` count the cuts moved onto a plane and capped as they bend.
 fn split(state: &AppState, id: &str, body: &[u8]) -> tauri::http::Result<Response<Vec<u8>>> {
     let Ok(id) = id.parse::<i64>() else {
         return status(StatusCode::NOT_FOUND, "");
@@ -748,7 +752,15 @@ fn split(state: &AppState, id: &str, body: &[u8]) -> tauri::http::Result<Respons
         });
     match caps {
         Ok(caps) => {
-            let mut out = (caps.caps.len() as u32).to_le_bytes().to_vec();
+            let labels = caps.labels.as_deref().unwrap_or(&[]);
+            let mut out = (labels.len() as u32).to_le_bytes().to_vec();
+            for l in labels {
+                out.extend_from_slice(&l.to_le_bytes());
+            }
+            if labels.len() % 2 == 1 {
+                out.extend_from_slice(&[0, 0]);
+            }
+            out.extend_from_slice(&(caps.caps.len() as u32).to_le_bytes());
             for (part, positions) in &caps.caps {
                 out.extend_from_slice(&part.to_le_bytes());
                 out.extend_from_slice(&[0, 0]);
@@ -763,8 +775,10 @@ fn split(state: &AppState, id: &str, body: &[u8]) -> tauri::http::Result<Respons
                 .header(header::CONTENT_LENGTH, out.len())
                 .header(header::CACHE_CONTROL, "no-store")
                 .header("x-open", open.join(","))
-                // Lets the page read the open cuts across origins.
-                .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "x-open")
+                .header("x-moved", caps.moved)
+                .header("x-curved", caps.curved)
+                // Lets the page read them across origins.
+                .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "x-open, x-moved, x-curved")
                 .body(out)
         }
         Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),

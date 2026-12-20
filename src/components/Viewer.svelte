@@ -94,6 +94,10 @@
   /** Closing the cuts in Rust, and the pairs of parts whose cut stayed open. */
   let splitBusy = $state(false);
   let splitOpen = $state.raw<[number, number][] | null>(null);
+  /** Cuts moved onto a plane and cuts capped as they bend, to close them; why closing failed. */
+  let splitMoved = $state(0);
+  let splitCurved = $state(0);
+  let splitError = $state<string | null>(null);
   /** Painting the segment parts with the brush, and the part it paints. */
   let painting = $state(false);
   let brushPart = $state(0);
@@ -303,6 +307,9 @@
   $effect(() => {
     const on = splitOn && segmentResult !== null;
     splitOpen = null;
+    splitMoved = 0;
+    splitCurved = 0;
+    splitError = null;
     if (!on) {
       splitBusy = false;
       return;
@@ -328,19 +335,26 @@
           .map((pair) => pair.split('-').map(Number) as [number, number]);
         const buffer = await res.arrayBuffer();
         const view = new DataView(buffer);
+        // The parts as cut, when some cut was moved onto a plane.
+        const relabelled = view.getUint32(0, true);
+        const moved = relabelled > 0 ? new Uint16Array(buffer.slice(4, 4 + relabelled * 2)) : null;
+        let at = 4 + Math.ceil(relabelled / 2) * 4;
         const caps = new Map<number, Float32Array>();
-        let at = 4;
-        for (let i = view.getUint32(0, true); i > 0; i--) {
+        const count = view.getUint32(at, true);
+        at += 4;
+        for (let i = count; i > 0; i--) {
           const part = view.getUint16(at, true);
           const triangles = view.getUint32(at + 4, true);
           caps.set(part, new Float32Array(buffer.slice(at + 8, at + 8 + triangles * 36)));
           at += 8 + triangles * 36;
         }
-        scene?.setSplitCaps(caps);
+        scene?.setSplitCaps(caps, moved);
         splitOpen = open;
+        splitMoved = Number(res.headers.get('x-moved') ?? 0);
+        splitCurved = Number(res.headers.get('x-curved') ?? 0);
       })
-      .catch(() => {
-        if (!abort.signal.aborted) splitOpen = [];
+      .catch((e) => {
+        if (!abort.signal.aborted) splitError = String(e?.message ?? e);
       })
       .finally(() => {
         if (!abort.signal.aborted) splitBusy = false;
@@ -741,6 +755,9 @@
       {splitSolo}
       {splitBusy}
       {splitOpen}
+      {splitMoved}
+      {splitCurved}
+      {splitError}
       onsplit={(mode) => {
         if (mode !== 'none' && split === 'none') {
           // About a sixth of the model's size apart, to start with.

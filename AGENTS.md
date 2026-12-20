@@ -68,13 +68,17 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     parts in `x-parts`); view only, never written to a file. Parts painted by hand
     get their volumes from `part_volumes`, served as `segment-volumes/{id}` (POST, the
     labels in the body as `text/plain` so the page sends no preflight).
-  - `split.rs` caps for the split preview: per pair of parts, the edges where they
-    meet must make clean closed loops; laid on their best-fit plane and filled with
-    a constrained Delaunay triangulation (`spade`, the loop edges as constraints,
-    odd-loop triangles kept so rings keep their hole); one cap per cut, facing out
-    of each part. Branching, open, too-bent or self-crossing cuts stay open and are
-    reported. Served as `split/{id}` (POST labels; binary caps, open pairs in
-    `x-open`); view only, never written to a file.
+  - `split.rs` caps for the split preview: each part's border is traced into closed
+    loops (pinches paired around the corner's fan), laid on their best-fit plane and
+    filled with a constrained Delaunay triangulation (`spade`, the loop edges as
+    constraints, odd-loop triangles kept so rings keep their hole); a loop along
+    several neighbours may fold, one stretch per neighbour. A loop still too bent is
+    moved onto its plane: the section loop that matches it becomes the border
+    (triangles crossing it split, those between change part, corners near the plane
+    only nudged for their side); what no plane takes gets a least-area cap. Only
+    borders that end open (holes in the model) stay open. Served as `split/{id}`
+    (POST labels; the relabelled triangles when moved, then caps and pieces per
+    part; `x-open`, `x-moved`, `x-curved`); view only, never written to a file.
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` guide images of groups (`group_images`) and models (`file_images`):

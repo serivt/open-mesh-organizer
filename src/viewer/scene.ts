@@ -438,10 +438,17 @@ export class ModelScene {
     this.frameSplit();
   }
 
-  /** Caps closing each part's cuts, by part (9 floats per triangle, in the file's coordinates); null removes them. */
-  setSplitCaps(caps: Map<number, Float32Array> | null) {
+  /**
+   * Caps closing each part's cuts, by part (9 floats per triangle, in the file's
+   * coordinates); null removes them. `labels`, when cuts were moved, gives the part
+   * of each of the model's triangles as cut (`CUT_THROUGH` for those replaced by
+   * pieces, which come with the caps).
+   */
+  setSplitCaps(caps: Map<number, Float32Array> | null, labels: Uint16Array | null = null) {
     if (!this.split) return;
+    const indices = labels ? partIndices(labels, (l) => l) : null;
     for (const [label, part] of this.split.parts) {
+      if (indices) part.mesh.geometry.setIndex(new THREE.BufferAttribute(indices.get(label) ?? new Uint32Array(0), 1));
       if (part.cap) {
         part.mesh.remove(part.cap);
         part.cap.geometry.dispose();
@@ -483,22 +490,14 @@ export class ModelScene {
       c[3] += area;
       centre.set(part, c);
     }
-    // One index per part over the shared positions, in the triangles' own order.
-    const indices = new Map<number, { index: Uint32Array; at: number }>();
-    for (const [part, n] of count) indices.set(part, { index: new Uint32Array(n * 3), at: 0 });
-    for (let t = 0; t < labels.length; t++) {
-      const entry = indices.get(into(labels[t]))!;
-      entry.index[entry.at++] = t * 3;
-      entry.index[entry.at++] = t * 3 + 1;
-      entry.index[entry.at++] = t * 3 + 2;
-    }
+    const indices = partIndices(labels, into);
 
     body.updateWorldMatrix(true, false);
     const middle = new THREE.Vector3(0, 0, this.height / 2);
     const group = new THREE.Group();
     const parts = new Map<number, { mesh: THREE.Mesh; direction: THREE.Vector3; cap: THREE.Mesh | null }>();
     let k = 0;
-    for (const [part, { index }] of indices) {
+    for (const [part, index] of indices) {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', position);
       geometry.setIndex(new THREE.BufferAttribute(index, 1));
@@ -1004,6 +1003,29 @@ function disposeMesh(mesh: THREE.Mesh) {
   (mesh.material as THREE.Material).dispose();
   // The section pass shares the geometry.
   for (const pass of mesh.children as THREE.Mesh[]) (pass.material as THREE.Material).dispose();
+}
+
+/** Part of a triangle cut through when a cut was moved, replaced by its pieces. */
+export const CUT_THROUGH = 0xffff;
+
+/** One index per part over the shared positions, in the triangles' own order (`into` maps labels to parts). */
+function partIndices(labels: ArrayLike<number>, into: (label: number) => number): Map<number, Uint32Array> {
+  const count = new Map<number, number>();
+  for (let t = 0; t < labels.length; t++) {
+    if (labels[t] === CUT_THROUGH) continue;
+    const part = into(labels[t]);
+    count.set(part, (count.get(part) ?? 0) + 1);
+  }
+  const indices = new Map<number, { index: Uint32Array; at: number }>();
+  for (const [part, n] of count) indices.set(part, { index: new Uint32Array(n * 3), at: 0 });
+  for (let t = 0; t < labels.length; t++) {
+    if (labels[t] === CUT_THROUGH) continue;
+    const entry = indices.get(into(labels[t]))!;
+    entry.index[entry.at++] = t * 3;
+    entry.index[entry.at++] = t * 3 + 1;
+    entry.index[entry.at++] = t * 3 + 2;
+  }
+  return new Map([...indices].map(([part, { index }]) => [part, index]));
 }
 
 /** Time the parts take to move apart or together, in ms. */
