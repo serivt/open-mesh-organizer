@@ -1226,7 +1226,8 @@ export class ModelScene {
   };
 
   private drillDown = (e: PointerEvent) => {
-    if (this.drill && e.button === 0) this.drillDownAt = { x: e.clientX, y: e.clientY };
+    // A press on a ring turns the model, even without moving.
+    if (this.drill && e.button === 0 && !this.gizmo.axis) this.drillDownAt = { x: e.clientX, y: e.clientY };
   };
 
   private drillUp = (e: PointerEvent) => {

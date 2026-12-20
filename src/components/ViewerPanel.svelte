@@ -473,6 +473,33 @@
   const ml = (v: number) => (v < 100_000 ? (v / 1000).toFixed(1) : Math.round(v / 1000).toLocaleString());
 </script>
 
+{#snippet rotationSection()}
+  <section>
+    <div class="heading">
+      <h4>Rotation</h4>
+      {#if rotation.some((d) => d !== 0)}
+        <button class="reset" onclick={() => onrotation([0, 0, 0])} title="Back to how the file lies">Reset</button>
+      {/if}
+    </div>
+    <div class="rotation">
+      {#each AXES as axis, i (axis.name)}
+        <b class="axis" style:color={axis.color}>{axis.name}</b>
+        <button class="step" onclick={() => turn(i, rotation[i] - 90)} title="Turn -90° about {axis.name}">−90</button>
+        <input
+          type="number"
+          step="1"
+          value={rotation[i]}
+          onchange={(e) => setAngle(i, e)}
+          aria-label="{axis.name} angle in degrees"
+        />
+        <span class="unit">°</span>
+        <button class="step" onclick={() => turn(i, rotation[i] + 90)} title="Turn +90° about {axis.name}">+90</button>
+      {/each}
+    </div>
+    <p class="note">Or drag a ring on the model to turn it about that axis.</p>
+  </section>
+{/snippet}
+
 <div class="panel" style:width="{width}px">
   <!-- Drag to resize; double-click for the default width. -->
   <div
@@ -551,30 +578,7 @@
         <p class="note">Only the view changes; the file stays as it is.</p>
       </section>
 
-      <section>
-        <div class="heading">
-          <h4>Rotation</h4>
-          {#if rotation.some((d) => d !== 0)}
-            <button class="reset" onclick={() => onrotation([0, 0, 0])} title="Back to how the file lies">Reset</button>
-          {/if}
-        </div>
-        <div class="rotation">
-          {#each AXES as axis, i (axis.name)}
-            <b class="axis" style:color={axis.color}>{axis.name}</b>
-            <button class="step" onclick={() => turn(i, rotation[i] - 90)} title="Turn -90° about {axis.name}">−90</button>
-            <input
-              type="number"
-              step="1"
-              value={rotation[i]}
-              onchange={(e) => setAngle(i, e)}
-              aria-label="{axis.name} angle in degrees"
-            />
-            <span class="unit">°</span>
-            <button class="step" onclick={() => turn(i, rotation[i] + 90)} title="Turn +90° about {axis.name}">+90</button>
-          {/each}
-        </div>
-        <p class="note">Or drag a ring on the model to turn it about that axis.</p>
-      </section>
+      {@render rotationSection()}
 
       <section>
         <h4>Layers</h4>
@@ -1197,6 +1201,8 @@
         {/if}
         <p class="note">Only the view changes; the file stays as it is.</p>
       </section>
+
+      {@render rotationSection()}
     {:else}
       <section>
         <h4>Fill Cavity</h4>

@@ -112,7 +112,7 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     which does not depend on winding; it is not slicing. Floating actions on the scene
     (`ViewerTools.svelte`: Model, Repair, Hollow, Fill Cavity, Drill Holes, Segment) pick what `ViewerPanel.svelte`
     shows: the scale, turn and hollowing previews (`ModelScene.setScale`,
-    `setRotation` with three's `TransformControls` rings in the Model action, resting
+    `setRotation` with three's `TransformControls` rings in the Model and Drill Holes actions, resting
     the turned model on the bed from every vertex; `setHollow`,
     `setFilled` drops a filled cavity's run of triangles; `setDrill` drills drain holes
     on a click (normal from the triangles around the depth-picked point, raycast to

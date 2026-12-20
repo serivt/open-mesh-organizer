@@ -267,9 +267,9 @@
     untrack(() => scene)?.setRotation(degrees);
   });
 
-  // The rings to turn the model show in the Model action, once a single model is on screen.
+  // The rings to turn the model show in the Model and Drill Holes actions, once a single model is on screen.
   $effect(() => {
-    const on = tool === 'model' && !together && !loading && !error && meshes.length > 0;
+    const on = (tool === 'model' || tool === 'drill') && !together && !loading && !error && meshes.length > 0;
     untrack(() => scene)?.setRotationGizmo(on);
   });
 
