@@ -653,7 +653,7 @@
           {/if}
 
           <div class="heading parts-heading">
-            <h4>Split</h4>
+            <h4>Split <span class="beta" title="Beta: cuts may still look rough">beta</span></h4>
             {#if splitOn}
               <button class="toggle" onclick={() => onsplit('none')} title="Make the model one piece again">
                 Unsplit
@@ -903,6 +903,18 @@
     text-transform: uppercase;
     letter-spacing: 0.04em;
     color: var(--muted);
+  }
+
+  .beta {
+    margin-left: 4px;
+    padding: 0 3px;
+    border: 1px solid currentColor;
+    border-radius: 3px;
+    font-size: 8px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    vertical-align: 1px;
+    opacity: 0.8;
   }
 
   .reset {
