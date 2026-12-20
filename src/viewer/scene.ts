@@ -48,6 +48,14 @@ export class ModelScene {
   private xray = false;
   /** The model's own mesh when it is a single part, to paint its segments on. */
   private body: THREE.Mesh | null = null;
+  /** The check of the Repair action: shell and flags of each triangle of `body`, and lines on its problem edges. */
+  private repair: { shells: Uint16Array; flags: Uint8Array; lines: THREE.Group } | null = null;
+  private showRepair = false;
+  /** The shell brought out in the Repair action, the others see-through, and the box around it. */
+  private repairShell: number | null = null;
+  private repairBox: THREE.Box3Helper | null = null;
+  /** The body wears the Repair action's colors. */
+  private repairPainted = false;
   /** Part of each triangle of `body`, from the segmentation preview. */
   private segments: Uint16Array | null = null;
   private showSegments = false;
@@ -606,6 +614,125 @@ export class ModelScene {
     this.frame();
   }
 
+  /**
+   * The model check of the Repair action: the shell and flags (non-zero: degenerate,
+   * duplicated or flipped) of each triangle and the open and non-manifold edges, 6 floats each. Null clears it.
+   */
+  setRepair(report: { shells: Uint16Array; flags: Uint8Array; open: Float32Array; nonManifold: Float32Array } | null) {
+    if (this.repair) {
+      this.model?.remove(this.repair.lines);
+      for (const line of this.repair.lines.children as THREE.LineSegments[]) {
+        line.geometry.dispose();
+        (line.material as THREE.Material).dispose();
+      }
+      this.repair = null;
+    }
+    this.repairShell = null;
+    if (report && this.body && this.model) {
+      const lines = new THREE.Group();
+      for (const [positions, color] of [
+        [report.open, OPEN_EDGE],
+        [report.nonManifold, NON_MANIFOLD_EDGE],
+      ] as const) {
+        if (positions.length === 0) continue;
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        // Drawn over the model, so edges hidden behind it are found too.
+        const line = new THREE.LineSegments(
+          geometry,
+          new THREE.LineBasicMaterial({ color, depthTest: false, clippingPlanes: [this.clip] }),
+        );
+        line.renderOrder = 2;
+        lines.add(line);
+      }
+      lines.visible = this.showRepair;
+      this.model.add(lines);
+      this.repair = { shells: report.shells, flags: report.flags, lines };
+    }
+    this.paintRepair();
+  }
+
+  /** Shows the check of the Repair action: problems in red, shells apart from the first in their color. */
+  setRepairVisible(visible: boolean) {
+    this.showRepair = visible;
+    this.repairShell = null;
+    this.paintRepair();
+  }
+
+  /** Brings out one shell of the check, the rest see-through and a box around it; null shows all. */
+  setRepairHighlight(shell: number | null) {
+    if (shell === this.repairShell) return;
+    this.repairShell = shell;
+    this.paintRepair();
+  }
+
+  private paintRepair() {
+    const body = this.body;
+    if (this.repairBox) {
+      this.model?.remove(this.repairBox);
+      this.repairBox.dispose();
+      this.repairBox = null;
+    }
+    if (this.repair) this.repair.lines.visible = this.showRepair;
+    if (!body) return;
+    const material = body.material as THREE.MeshStandardMaterial;
+    const repair = this.repair;
+    const triangles = body.geometry.getAttribute('position').count / 3;
+    const on = this.showRepair && repair !== null && repair.shells.length === triangles;
+    if (on) {
+      const shown = this.repairShell;
+      const colors = new Float32Array(triangles * 12);
+      const palette = new Map<number, THREE.Color>();
+      const base = new THREE.Color(material.userData.color ?? material.color.getHex());
+      const box = new THREE.Box3();
+      const positions = body.geometry.getAttribute('position');
+      const corner = new THREE.Vector3();
+      for (let t = 0; t < triangles; t++) {
+        const shell = repair.shells[t];
+        let color: THREE.Color;
+        if (repair.flags[t] !== 0) {
+          color = PROBLEM;
+        } else {
+          color = palette.get(shell) ?? (shell === 0 ? base : new THREE.Color(segmentColor(shell)));
+          palette.set(shell, color);
+        }
+        const alpha = shown === null || shell === shown ? 1 : 0.08;
+        if (shown !== null && shell === shown) {
+          for (let v = 0; v < 3; v++) box.expandByPoint(corner.fromBufferAttribute(positions, t * 3 + v));
+        }
+        for (let v = 0; v < 3; v++) colors.set([color.r, color.g, color.b, alpha], t * 12 + v * 4);
+      }
+      body.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 4));
+      material.userData.color ??= material.color.getHex();
+      material.color.set(0xffffff);
+      material.vertexColors = true;
+      material.transparent = shown !== null;
+      material.depthWrite = shown === null;
+      this.repairPainted = true;
+      if (shown !== null && !box.isEmpty() && this.model) {
+        // Tiny shells get a box big enough to find.
+        const least = this.radius * 0.05;
+        const size = box.getSize(new THREE.Vector3()).max(new THREE.Vector3(least, least, least));
+        box.setFromCenterAndSize(box.getCenter(new THREE.Vector3()), size);
+        this.repairBox = new THREE.Box3Helper(box, PROBLEM_BOX);
+        (this.repairBox.material as THREE.LineBasicMaterial).depthTest = false;
+        this.repairBox.renderOrder = 3;
+        this.model.add(this.repairBox);
+      }
+    } else if (this.repairPainted) {
+      body.geometry.deleteAttribute('color');
+      material.color.set(material.userData.color ?? 0x8fa1bd);
+      material.vertexColors = false;
+      material.transparent = false;
+      material.depthWrite = true;
+      this.repairPainted = false;
+      // Whatever the Segment action wants painted comes back.
+      this.paintSegments();
+    }
+    material.needsUpdate = true;
+    this.requestRender();
+  }
+
   /** Paints merged parts as one: `into[p]` is the part that part `p` was merged into. */
   setSegmentMerges(into: number[]) {
     this.merged = into;
@@ -622,7 +749,8 @@ export class ModelScene {
 
   private paintSegments() {
     const body = this.body;
-    if (!body) return;
+    // The Repair action paints the body while it shows; segments wait until it stops.
+    if (!body || this.repairPainted) return;
     const material = body.material as THREE.MeshStandardMaterial;
     const labels = this.segments;
     const triangles = body.geometry.getAttribute('position').count / 3;
@@ -893,6 +1021,7 @@ export class ModelScene {
 
   private clearModel() {
     this.clearSplit();
+    this.setRepair(null);
     if (this.model) {
       this.scene.remove(this.model);
       for (const child of this.model.children as THREE.Mesh[]) disposeMesh(child);
@@ -972,6 +1101,12 @@ function openCavities(
   }
   return { data: { ...data, triangles: total, positions }, runs };
 }
+
+/** Problem triangles, edges and the box around a shell in the Repair action. */
+const PROBLEM = new THREE.Color(0xe5484d);
+const OPEN_EDGE = 0xff8a00;
+const NON_MANIFOLD_EDGE = 0xd946ef;
+const PROBLEM_BOX = 0xffd60a;
 
 /** What cavities left out of a selection fade towards. */
 const DIMMED = new THREE.Color(0x3a404c);

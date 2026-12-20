@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type Tool = 'model' | 'hollow' | 'fill' | 'segment';
+  export type Tool = 'model' | 'repair' | 'hollow' | 'fill' | 'segment';
 </script>
 
 <script lang="ts">
@@ -28,6 +28,20 @@
       <path d="M4 7.5l8 4.5 8-4.5M12 12v9" />
     </svg>
     <span>Model</span>
+  </button>
+  <button
+    class:active={tool === 'repair'}
+    onclick={() => ontool('repair')}
+    disabled={!canHollow}
+    aria-pressed={tool === 'repair'}
+    title={canHollow ? 'Check the model for shells, holes and bad triangles' : 'Show a single part to check it'}
+  >
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <path
+        d="M14.5 4.5a4 4 0 00-5 5L4 15a2.1 2.1 0 003 3l5.5-5.5a4 4 0 005-5l-2.5 2.5-2.5-.5-.5-2.5 2.5-2.5z"
+      />
+    </svg>
+    <span>Repair</span>
   </button>
   <button
     class:active={tool === 'hollow'}

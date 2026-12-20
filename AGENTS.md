@@ -79,6 +79,13 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     borders that end open (holes in the model) stay open. Served as `split/{id}`
     (POST labels; the relabelled triangles when moved, then caps and pieces per
     part; `x-open`, `x-moved`, `x-curved`); view only, never written to a file.
+  - `repair.rs` model check (Repair action), what slicers warn about: shells (pieces
+    joined by shared edges) and whether each lies inside or crosses a closed one
+    (rays straight up from 64 probe points, parity), holes (runs of open edges),
+    non-manifold edges, triangles flipped against most of their shell (facing
+    carried across shared edges), inside-out shells, degenerate and duplicated
+    triangles. Served as `repair/{id}` (shell and flags per triangle, problem edges
+    as lines; `x-shells`, `x-edges`, `x-counts`); view only, never written to a file.
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` guide images of groups (`group_images`) and models (`file_images`):
@@ -99,7 +106,7 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     never slows down startup. The layer preview (`LayerSlider.svelte`, on the scene)
     only clips the model at a height and fills the section through stencil parity,
     which does not depend on winding; it is not slicing. Floating actions on the scene
-    (`ViewerTools.svelte`: Model, Hollow, Fill Cavity, Segment) pick what `ViewerPanel.svelte`
+    (`ViewerTools.svelte`: Model, Repair, Hollow, Fill Cavity, Segment) pick what `ViewerPanel.svelte`
     shows: the scale, turn and hollowing previews (`ModelScene.setScale`,
     `setRotation` with three's `TransformControls` rings in the Model action, resting
     the turned model on the bed from every vertex; `setHollow`,
@@ -108,8 +115,9 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     only with `setSegmentMerges` and painted by hand with `setBrush` (surface found
     from one pixel of depth, triangles from `triangleGrid.ts`), and shown apart with
     `setSplit` (one indexed mesh per part over the shared positions, gliding out from
-    the centre and back together as separate objects; `setSplitSolo`, `setSplitCaps`); view only: the file is never changed), the layer and the viewer settings
-    (`src/lib/viewerSettings.ts`).
+    the centre and back together as separate objects; `setSplitSolo`, `setSplitCaps`); view only: the file is never changed), the Repair check painted with `setRepair` and
+    `setRepairHighlight` (shell brought out, the rest see-through), the layer and the
+    viewer settings (`src/lib/viewerSettings.ts`).
 
 ## Design rules worth knowing
 

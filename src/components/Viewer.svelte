@@ -1,9 +1,27 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { groupParts, hollowUrl, imageUrl, meshUrl, segmentUrl, segmentVolumesUrl, splitUrl, thumbUrl } from '../lib/api';
+  import {
+    groupParts,
+    hollowUrl,
+    imageUrl,
+    meshUrl,
+    repairUrl,
+    segmentUrl,
+    segmentVolumesUrl,
+    splitUrl,
+    thumbUrl,
+  } from '../lib/api';
   import { displayName } from '../lib/format';
   import { groupColor, partColor } from '../lib/groups';
-  import type { GroupInfo, HollowResult, ModelSummary, SegmentResult, SegmentSettings, Tag } from '../lib/types';
+  import type {
+    GroupInfo,
+    HollowResult,
+    ModelSummary,
+    RepairResult,
+    SegmentResult,
+    SegmentSettings,
+    Tag,
+  } from '../lib/types';
   import { loadViewerSettings, saveViewerSettings } from '../lib/viewerSettings';
   import LayerSlider from './LayerSlider.svelte';
   import TagChips from './TagChips.svelte';
@@ -98,6 +116,10 @@
   let splitMoved = $state(0);
   let splitCurved = $state(0);
   let splitError = $state<string | null>(null);
+  /** The check of the Repair action, run once per model when the action is first picked. */
+  let repairResult = $state.raw<RepairResult | null>(null);
+  let repairBusy = $state(false);
+  let repairError = $state<string | null>(null);
   /** Painting the segment parts with the brush, and the part it paints. */
   let painting = $state(false);
   let brushPart = $state(0);
@@ -268,6 +290,64 @@
         if (!abort.signal.aborted) segmentBusy = false;
       });
     return () => abort.abort();
+  });
+
+  // The check runs in Rust on the file the first time the Repair action is picked.
+  $effect(() => {
+    const wanted = tool === 'repair' && !together && !loading && !error && meshes.length > 0;
+    if (!wanted || untrack(() => repairResult !== null || repairError !== null)) return;
+    const id = current.id;
+    const abort = new AbortController();
+    repairBusy = true;
+    fetch(repairUrl(id), { signal: abort.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+        const [shellCount, holes, flipped, degenerate, duplicate] = (res.headers.get('x-counts') ?? '')
+          .split(',')
+          .map(Number);
+        const [openEdges, nonManifold] = (res.headers.get('x-edges') ?? '').split(',').map(Number);
+        // `triangles:volume:open edges:marks` per shell, largest first.
+        const shells = (res.headers.get('x-shells') ?? '')
+          .split(',')
+          .filter(Boolean)
+          .map((s) => {
+            const [t, v, o, marks] = s.split(':');
+            return {
+              triangles: Number(t),
+              volume: Number(v),
+              openEdges: Number(o),
+              inside: marks.includes('i'),
+              crossing: marks.includes('c'),
+              inverted: marks.includes('v'),
+            };
+          });
+        const body = await res.arrayBuffer();
+        const triangles = meshes[0]?.triangles ?? 0;
+        const flagsAt = Math.ceil((triangles * 2) / 4) * 4;
+        const edgesAt = flagsAt + Math.ceil(triangles / 4) * 4;
+        scene?.setRepair({
+          shells: new Uint16Array(body, 0, triangles),
+          flags: new Uint8Array(body, flagsAt, triangles),
+          open: new Float32Array(body, edgesAt, openEdges * 6),
+          nonManifold: new Float32Array(body, edgesAt + openEdges * 24, nonManifold * 6),
+        });
+        repairResult = { shells, shellCount, holes, openEdges, nonManifold, flipped, degenerate, duplicate };
+      })
+      .catch((e) => {
+        if (!abort.signal.aborted) repairError = e instanceof Error ? e.message : String(e);
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) repairBusy = false;
+      });
+    return () => {
+      abort.abort();
+      repairBusy = false;
+    };
+  });
+
+  $effect(() => {
+    const on = tool === 'repair' && !together && repairResult !== null;
+    untrack(() => scene)?.setRepairVisible(on);
   });
 
   $effect(() => {
@@ -506,6 +586,8 @@
     showCavities = true;
     filled = [];
     segmentApplied = null;
+    repairResult = null;
+    repairError = null;
     const loaded = list.map(() => 0);
     const totals: (number | null)[] = list.map(() => null);
     const report = () => {
@@ -721,6 +803,10 @@
           clean: settings.segmentClean,
         })}
       onunsegment={() => (segmentApplied = null)}
+      {repairBusy}
+      {repairError}
+      {repairResult}
+      onrepairhighlight={(shell) => scene?.setRepairHighlight(shell)}
       {segmentParts}
       segmentMerged={segmentParts.length < (segmentResult?.parts.length ?? 0)}
       onsegmenthighlight={(parts) => scene?.setSegmentHighlight(parts)}

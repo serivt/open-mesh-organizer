@@ -3,7 +3,7 @@
   // model's scale and layer, or its hollowing. The layer slider itself sits on the
   // scene. Scaling and hollowing only change the view: the file is never touched.
   import { BRUSH_SIZE, HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH, SEGMENT_SENSITIVITY } from '../lib/viewerSettings';
-  import type { HollowResult, SegmentResult, SegmentSettings } from '../lib/types';
+  import type { HollowResult, RepairResult, SegmentResult, SegmentSettings } from '../lib/types';
   import { cavityColor, segmentColor } from '../viewer/scene';
   import type { Tool } from './ViewerTools.svelte';
 
@@ -101,6 +101,12 @@
     onsplitdistance: (value: number) => void;
     onsplitsolo: (part: number | null) => void;
     onunsegment: () => void;
+    /** The check of the Repair action, while it runs and once done. */
+    repairBusy: boolean;
+    repairError: string | null;
+    repairResult: RepairResult | null;
+    /** Brings out one shell in the scene; null shows all. */
+    onrepairhighlight: (shell: number | null) => void;
     /** Width in px; dragging the left edge changes it. */
     width: number;
     onwidth: (width: number) => void;
@@ -170,6 +176,10 @@
     onsplitdistance,
     onsplitsolo,
     onunsegment,
+    repairBusy,
+    repairError,
+    repairResult,
+    onrepairhighlight,
     width,
     onwidth,
   }: Props = $props();
@@ -202,6 +212,22 @@
   }
 
   const splitOn = $derived(split !== 'none');
+
+  /** The problems of the check, each with how many there are; none means ready to slice. */
+  const repairProblems = $derived.by(() => {
+    const r = repairResult;
+    if (!r) return [];
+    const extra = r.shellCount - 1;
+    return [
+      { label: 'Extra shells', count: extra, hint: 'Pieces not joined to the main one: floating bits or parts inside' },
+      { label: 'Holes', count: r.holes, hint: `Runs of open edges (${r.openEdges}), in orange: the surface does not close` },
+      { label: 'Non-manifold edges', count: r.nonManifold, hint: 'Edges shared by more than two triangles, in magenta' },
+      { label: 'Flipped triangles', count: r.flipped, hint: 'Facing the other way from their neighbours, in red' },
+      { label: 'Degenerate triangles', count: r.degenerate, hint: 'Without area, in red' },
+      { label: 'Duplicated triangles', count: r.duplicate, hint: 'The same triangle twice, in red' },
+    ];
+  });
+  const inverted = $derived(repairResult?.shells.some((s) => s.inverted) ?? false);
 
   /** Volumes come at the file's size; scaling grows them by the product of the ratios. */
   const scaleVolume = $derived(scale[0] * scale[1] * scale[2]);
@@ -340,6 +366,8 @@
   const mm = (v: number) => (v < 10 ? v.toFixed(2) : v.toFixed(1));
   const pct = (f: number) => (f * 100).toFixed(1);
   /** mm³ as ml. */
+  /** mm³ as ml, or as mm³ when too small to show in ml. */
+  const volume = (v: number) => (v >= 100 ? `${ml(v)} ml` : `${v >= 1 ? v.toFixed(0) : v.toPrecision(1)} mm³`);
   const ml = (v: number) => (v < 100_000 ? (v / 1000).toFixed(1) : Math.round(v / 1000).toLocaleString());
 </script>
 
@@ -468,6 +496,57 @@
             <span class="unit">mm</span>
           </span>
         </label>
+      </section>
+    {:else if tool === 'repair'}
+      <section>
+        <h4>Repair</h4>
+        {#if repairBusy}
+          <p class="note">Checking the model…</p>
+        {:else if repairError}
+          <p class="note error">{repairError}</p>
+        {:else if repairResult}
+          <dl>
+            {#each repairProblems as problem (problem.label)}
+              <dt title={problem.hint}>{problem.label}</dt>
+              <dd class:warn={problem.count > 0}>{problem.count.toLocaleString()}</dd>
+            {/each}
+          </dl>
+          {#if repairProblems.every((p) => p.count === 0) && !inverted}
+            <p class="note">No problems found: one closed shell, ready to slice.</p>
+          {:else if inverted}
+            <p class="note warn">The model is inside out: its triangles face inwards.</p>
+          {/if}
+          {#if repairResult.shellCount > 1}
+            <h4 class="parts-heading">Shells ({repairResult.shellCount.toLocaleString()})</h4>
+            <ul class="cavities" onmouseleave={() => onrepairhighlight(null)}>
+              {#each repairResult.shells as shell, i (i)}
+                <li class="part" onmouseenter={() => onrepairhighlight(i)}>
+                  <span class="swatch" style:background={i === 0 ? 'var(--muted)' : segmentColor(i)}></span>
+                  <span>Shell {i + 1}</span>
+                  {#if shell.inside}
+                    <span class="mark" title="Inside another shell: printed solid with it or trapped">inside</span>
+                  {:else if shell.crossing}
+                    <span class="mark" title="Crosses another shell: they overlap">crossing</span>
+                  {/if}
+                  {#if shell.openEdges > 0}
+                    <span class="mark" title="{shell.openEdges} open edges: it does not close">open</span>
+                  {/if}
+                  {#if shell.inverted}
+                    <span class="mark" title="Its triangles face inwards">inside out</span>
+                  {/if}
+                  <span class="amount" title="{shell.triangles.toLocaleString()} triangles">
+                    {shell.openEdges > 0 ? `${shell.triangles.toLocaleString()} tri` : volume(shell.volume * scaleVolume)}
+                  </span>
+                </li>
+              {/each}
+            </ul>
+            {#if repairResult.shellCount > repairResult.shells.length}
+              <p class="note">And {(repairResult.shellCount - repairResult.shells.length).toLocaleString()} smaller ones.</p>
+            {/if}
+            <p class="note">Point at a shell to find it: the rest turns see-through.</p>
+          {/if}
+        {/if}
+        <p class="note">Only checks; the file stays as it is.</p>
       </section>
     {:else if tool === 'hollow'}
       <section>
@@ -1110,6 +1189,14 @@
 
   .warn {
     color: #d9a240;
+  }
+
+  .mark {
+    padding: 0 4px;
+    border-radius: 3px;
+    font-size: 10px;
+    color: #d9a240;
+    background: color-mix(in srgb, #d9a240 14%, transparent);
   }
 
   .part:hover {

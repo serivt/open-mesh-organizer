@@ -481,8 +481,9 @@ fn rescan(state: State<AppState>) {
 /// the hollowing preview,
 /// `segment/{file id}/{sensitivity}/{thickness|creases}/{loose|clean}` for the
 /// segmentation preview, `segment-volumes/{file id}` (POST, labels in the body)
-/// for the volumes of parts painted by hand and `split/{file id}` (POST, labels in
-/// the body) for the caps that close the cuts between parts.
+/// for the volumes of parts painted by hand, `split/{file id}` (POST, labels in
+/// the body) for the caps that close the cuts between parts and `repair/{file id}`
+/// for the check of shells, holes and bad triangles.
 fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     let response = if let Some(hash) = path.strip_prefix("/thumb/") {
@@ -513,6 +514,8 @@ fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
         segment_volumes(&state, id, body)
     } else if let Some(id) = path.strip_prefix("/split/") {
         split(&state, id, body)
+    } else if let Some(id) = path.strip_prefix("/repair/") {
+        repair(&state, id)
     } else {
         status(StatusCode::NOT_FOUND, "")
     };
@@ -779,6 +782,89 @@ fn split(state: &AppState, id: &str, body: &[u8]) -> tauri::http::Result<Respons
                 .header("x-curved", caps.curved)
                 // Lets the page read them across origins.
                 .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "x-open, x-moved, x-curved")
+                .body(out)
+        }
+        Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
+    }
+}
+
+/// Shells listed by `repair/...`: a model in dust has thousands, and headers stay small.
+const SHELLS_LISTED: usize = 500;
+
+/// What a slicer would warn about in a model, in the order of `mesh/{file id}`.
+/// Answers, little-endian: the `u16` shell of each triangle, padded to 4 bytes; a
+/// `u8` of flags per triangle (1 degenerate, 2 duplicate, 4 flipped), padded to 4
+/// bytes; then the open edges and the edges shared by more than two triangles, 6
+/// `f32` each (mm, in the file's coordinates), as many as `x-edges` says
+/// (`open,non-manifold`). Each shell goes in `x-shells` as
+/// `triangles:volume:open edges:marks`, largest first and at most `SHELLS_LISTED`,
+/// the marks `i` inside another shell, `c` crossing one and `v` inside out;
+/// `x-counts` gives `shells,holes,flipped,degenerate,duplicate`.
+fn repair(state: &AppState, id: &str) -> tauri::http::Result<Response<Vec<u8>>> {
+    let Ok(id) = id.parse::<i64>() else {
+        return status(StatusCode::NOT_FOUND, "");
+    };
+    let location = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.file_location(id).ok().flatten());
+    let Some(location) = location else {
+        return status(StatusCode::NOT_FOUND, "model not found");
+    };
+    let report = location
+        .read()
+        .map_err(|e| format!("cannot read file: {e}"))
+        .and_then(|data| {
+            wire::with_model(location.format, &data, omo_core::repair::check).map_err(|e| e.to_string())
+        });
+    match report {
+        Ok(r) => {
+            let mut out: Vec<u8> = r.labels.iter().flat_map(|l| l.to_le_bytes()).collect();
+            out.resize(out.len().next_multiple_of(4), 0);
+            out.extend_from_slice(&r.flags);
+            out.resize(out.len().next_multiple_of(4), 0);
+            for c in r.open.iter().chain(&r.non_manifold) {
+                out.extend_from_slice(&c.to_le_bytes());
+            }
+            let shells: Vec<String> = r
+                .shells
+                .iter()
+                .take(SHELLS_LISTED)
+                .map(|s| {
+                    let marks: String = [(s.inside, 'i'), (s.crossing, 'c'), (s.inverted, 'v')]
+                        .iter()
+                        .filter(|m| m.0)
+                        .map(|m| m.1)
+                        .collect();
+                    format!("{}:{:.4}:{}:{marks}", s.triangles, s.volume, s.open_edges)
+                })
+                .collect();
+            Response::builder()
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .header(header::CONTENT_LENGTH, out.len())
+                .header(header::CACHE_CONTROL, "no-store")
+                .header("x-shells", shells.join(","))
+                .header(
+                    "x-edges",
+                    format!("{},{}", r.open.len() / 6, r.non_manifold.len() / 6),
+                )
+                .header(
+                    "x-counts",
+                    format!(
+                        "{},{},{},{},{}",
+                        r.shells.len(),
+                        r.holes,
+                        r.flipped,
+                        r.degenerate,
+                        r.duplicate
+                    ),
+                )
+                // Lets the page read them across origins.
+                .header(
+                    header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                    "x-shells, x-edges, x-counts",
+                )
                 .body(out)
         }
         Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),

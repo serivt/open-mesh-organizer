@@ -232,6 +232,31 @@ export interface SegmentSettings {
 }
 
 /** Parts of a segmentation preview, largest first, in mm³ at the file's size. */
+/** One shell of the Repair action's check: a piece of surface joined by shared edges. */
+export interface RepairShell {
+  triangles: number;
+  /** mm³, at the file's size; only meaningful when closed. */
+  volume: number;
+  /** Edges only one triangle uses: holes. */
+  openEdges: number;
+  /** Inside another closed shell, crossing one, or facing inwards. */
+  inside: boolean;
+  crossing: boolean;
+  inverted: boolean;
+}
+
+export interface RepairResult {
+  /** Largest first; a model in dust lists only its largest. */
+  shells: RepairShell[];
+  shellCount: number;
+  holes: number;
+  openEdges: number;
+  nonManifold: number;
+  flipped: number;
+  degenerate: number;
+  duplicate: number;
+}
+
 export interface SegmentResult {
   parts: { volume: number; triangles: number }[];
 }
