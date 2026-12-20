@@ -551,7 +551,7 @@
       </section>
     {:else if tool === 'segment'}
       <section>
-        <h4>Segment</h4>
+        <h4>Segment <span class="beta" title="Beta: results may still look rough">beta</span></h4>
         <label class="row" title="How readily it cuts, by thickness or at creases: higher gives more parts">
           <span>Sensitivity</span>
           <span class="value">
@@ -653,7 +653,7 @@
           {/if}
 
           <div class="heading parts-heading">
-            <h4>Split <span class="beta" title="Beta: cuts may still look rough">beta</span></h4>
+            <h4>Split</h4>
             {#if splitOn}
               <button class="toggle" onclick={() => onsplit('none')} title="Make the model one piece again">
                 Unsplit

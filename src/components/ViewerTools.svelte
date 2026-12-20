@@ -70,6 +70,7 @@
       <path d="M8.5 12.5L5 16M15.5 12.5L19 16M10 17v4M14 17v4" />
     </svg>
     <span>Segment</span>
+    <span class="beta" title="Beta">B</span>
   </button>
 </div>
 
@@ -89,6 +90,7 @@
   }
 
   button {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -115,6 +117,16 @@
 
   button:disabled {
     opacity: 0.4;
+  }
+
+  .beta {
+    position: absolute;
+    top: 3px;
+    right: 5px;
+    font-size: 8px;
+    font-weight: 700;
+    line-height: 1;
+    opacity: 0.8;
   }
 
   svg {
