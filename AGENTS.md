@@ -116,7 +116,9 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     the turned model on the bed from every vertex; `setHollow`,
     `setFilled` drops a filled cavity's run of triangles; `setDrill` drills drain holes
     on a click (normal from the triangles around the depth-picked point, raycast to
-    the first cavity wall) and `setHoles` shows them as cylinders, in the frontend only; segment parts are painted
+    the first cavity wall) and `setHoles` shows them as cylinders, in the frontend only; `computePooling`
+    paints where liquid would stay in the cavities as turned now (`pooling.ts`: minimax
+    flood over the welded cavity walls from the holes, heights up the scene); segment parts are painted
     with `setSegments`, brought out with `setSegmentHighlight`, merged in the view
     only with `setSegmentMerges` and painted by hand with `setBrush` (surface found
     from one pixel of depth, triangles from `triangleGrid.ts`), and shown apart with

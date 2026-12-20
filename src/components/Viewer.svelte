@@ -96,6 +96,14 @@
   /** Holes drilled in the view to drain the cavities, and the one pointed at in the panel. */
   let holes = $state.raw<Hole[]>([]);
   let pointedHole = $state<number | null>(null);
+  /**
+   * Where liquid would pool in the cavities, worked out on request for the turn and
+   * holes of that moment (`poolingFor`), and whether its heat map shows.
+   */
+  let pooling = $state.raw<{ depths: Float32Array; deepest: number[]; for: string } | null>(null);
+  let poolingShown = $state(true);
+  let poolingBusy = $state(false);
+  const poolingFor = $derived(JSON.stringify([rotation, scale, holes.map((h) => h.at), filled]));
   /** Cavities ticked in the Fill Cavity action. */
   let selected = $state.raw<number[]>([]);
   /** Sensitivity of the segmentation applied, from 0 to 1, or null while whole; the file is never changed. */
@@ -312,6 +320,31 @@
     const depth = Math.max(10, (hollowApplied ?? 0) * 4);
     untrack(() => scene)?.setDrill(on ? { diameter, depth, onhole: (hole) => (holes = [...holes, hole]) } : null);
   });
+
+  // Other walls: the pooling worked out no longer applies.
+  $effect(() => {
+    hollowResult;
+    filled;
+    pooling = null;
+  });
+
+  $effect(() => {
+    const depths = pooling && poolingShown && tool === 'drill' ? pooling.depths : null;
+    untrack(() => scene)?.setPooling(depths);
+  });
+
+  function findPools() {
+    poolingBusy = true;
+    // A frame first, so the panel shows it is working.
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        const result = scene?.computePooling(holes);
+        pooling = result ? { ...result, for: poolingFor } : null;
+        poolingShown = true;
+        poolingBusy = false;
+      }),
+    );
+  }
 
   $effect(() => {
     const shown = hollowResult !== null ? holes : [];
@@ -897,6 +930,12 @@
       }}
       onclearholes={() => (holes = [])}
       onholehighlight={(index) => (pointedHole = index)}
+      poolDeepest={pooling?.deepest ?? null}
+      poolStale={pooling !== null && pooling.for !== poolingFor}
+      {poolingShown}
+      {poolingBusy}
+      onfindpools={findPools}
+      onpoolingshown={(shown) => (poolingShown = shown)}
       {segmentParts}
       segmentMerged={segmentParts.length < (segmentResult?.parts.length ?? 0)}
       onsegmenthighlight={(parts) => scene?.setSegmentHighlight(parts)}

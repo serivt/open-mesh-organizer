@@ -123,6 +123,13 @@
     onclearholes: () => void;
     /** Brings out one hole in the scene; null shows all alike. */
     onholehighlight: (index: number | null) => void;
+    /** Deepest pool per cavity once worked out (null before), and whether the turn or holes changed since. */
+    poolDeepest: number[] | null;
+    poolStale: boolean;
+    poolingShown: boolean;
+    poolingBusy: boolean;
+    onfindpools: () => void;
+    onpoolingshown: (shown: boolean) => void;
     /** Width in px; dragging the left edge changes it. */
     width: number;
     onwidth: (width: number) => void;
@@ -209,6 +216,12 @@
     onremovehole,
     onclearholes,
     onholehighlight,
+    poolDeepest,
+    poolStale,
+    poolingShown,
+    poolingBusy,
+    onfindpools,
+    onpoolingshown,
     width,
     onwidth,
   }: Props = $props();
@@ -1069,6 +1082,48 @@
               </li>
             {/each}
           </ul>
+          <div class="heading cavities-heading">
+            <h4>Pooling</h4>
+            {#if poolDeepest}
+              <button
+                class="toggle"
+                class:on={poolingShown}
+                onclick={() => onpoolingshown(!poolingShown)}
+                aria-pressed={poolingShown}
+                title="Paint where liquid stays on the cavity walls"
+              >
+                {poolingShown ? 'Hide' : 'Show'}
+              </button>
+            {/if}
+          </div>
+          <p class="note">
+            Where liquid left in the cavities would stand, with the model turned as now and draining through the
+            holes: red is deepest, a good place for a hole.
+          </p>
+          <button
+            class="primary"
+            onclick={onfindpools}
+            disabled={poolingBusy}
+            title="Work out where liquid pools with this turn and these holes"
+          >
+            {poolingBusy ? 'Finding pools…' : poolDeepest && !poolStale ? 'Find pools again' : 'Find pools'}
+          </button>
+          {#if poolDeepest && poolStale}
+            <p class="note warn">The model was turned or the holes changed since: find pools again.</p>
+          {:else if poolDeepest}
+            <ul class="cavities">
+              {#each openCavities as cavity (cavity.index)}
+                {@const deep = poolDeepest[cavity.index] ?? 0}
+                <li>
+                  <span class="swatch" style:background={cavityColor(cavity.index)}></span>
+                  <span>Cavity {cavity.index + 1}</span>
+                  <span class="amount" class:warn={deep >= 0.1}>
+                    {deep < 0.1 ? 'drains' : `pools ${mm(deep)} mm deep`}
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
           <p class="note" class:warn={undrained > 0}>
             {undrained > 0
               ? `${undrained} ${undrained === 1 ? 'cavity has' : 'cavities have'} no hole: resin stays trapped.`

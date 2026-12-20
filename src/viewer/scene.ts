@@ -6,6 +6,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import type { MeshData } from './meshData';
 import { TriangleGrid } from './triangleGrid';
+import { pool, type Pooling } from './pooling';
 
 /** Same viewing direction as the CPU thumbnails, so the first view matches. */
 const VIEW_DIR = new THREE.Vector3(0.62, -1, 0.72).normalize();
@@ -44,6 +45,8 @@ export class ModelScene {
   private runs: Run[] = [];
   /** Cavities picked to fill; the others are dimmed. Null when not picking. */
   private selected: Set<number> | null = null;
+  /** Depth of liquid over each corner of the cavity walls, painted on them instead of the cavities' colors. */
+  private pooling: Float32Array | null = null;
   /** The model see-through, with each cavity of the hollowing in its color. */
   private xray = false;
   /** The model's own mesh when it is a single part, to paint its segments on. */
@@ -369,7 +372,38 @@ export class ModelScene {
     this.selected = indices ? new Set(indices) : null;
     if (!this.hollow) return;
     const triangles = this.runs.reduce((n, r) => n + r.triangles, 0);
-    this.hollow.geometry.setAttribute('color', cavityColors(triangles, this.runs, this.selected));
+    if (!this.pooling) this.hollow.geometry.setAttribute('color', cavityColors(triangles, this.runs, this.selected));
+    this.requestRender();
+  }
+
+  /**
+   * Works out where liquid would pool in the cavities with the model turned as it
+   * is now, draining through `holes`, and paints it on their walls (`setPooling`).
+   */
+  computePooling(holes: Hole[]): Pooling | null {
+    if (!this.hollow || !this.model) return null;
+    this.model.updateWorldMatrix(true, true);
+    const drains = holes
+      .filter((h) => h.cavity !== null)
+      .map((h) => ({
+        at: [0, 1, 2].map((a) => h.at[a] + h.dir[a] * h.length) as [number, number, number],
+        radius: h.diameter / 2 + HOLE_INTO_CAVITY,
+      }));
+    const positions = this.hollow.geometry.getAttribute('position').array as Float32Array;
+    const result = pool(positions, this.runs, this.hollow.matrixWorld.elements, drains);
+    this.setPooling(result.depths);
+    return result;
+  }
+
+  /** Paints the depth of pooled liquid on the cavity walls; null brings the cavities' colors back. */
+  setPooling(depths: Float32Array | null) {
+    this.pooling = depths;
+    if (!this.hollow) return;
+    const triangles = this.runs.reduce((n, r) => n + r.triangles, 0);
+    this.hollow.geometry.setAttribute(
+      'color',
+      depths && depths.length === triangles * 3 ? poolColors(depths) : cavityColors(triangles, this.runs, this.selected),
+    );
     this.requestRender();
   }
 
@@ -389,6 +423,8 @@ export class ModelScene {
     if (kept && kept.data.triangles > 0 && this.model) {
       this.hollow = meshOf(kept.data, HOLLOW_COLOR, this.clip);
       this.runs = kept.runs;
+      // Other cavities, other walls: the pooling no longer matches.
+      this.pooling = null;
       this.hollow.geometry.setAttribute('color', cavityColors(kept.data.triangles, kept.runs, this.selected));
       for (const pass of this.hollow.children) pass.visible = this.cap.visible;
       this.model.add(this.hollow);
@@ -1365,6 +1401,28 @@ function cavityColors(triangles: number, runs: Run[], selected: Set<number> | nu
     }
     start += count;
   });
+  return new THREE.BufferAttribute(colors, 3);
+}
+
+/** Dry walls, and liquid from shallow to deepest, for the pooling heat map. */
+const DRY = new THREE.Color(0x56606e);
+const SHALLOW = new THREE.Color(0xffd60a);
+const DEEP = new THREE.Color(0xe5484d);
+
+/** Heat map of pooled liquid: dry walls grey, the rest from yellow to red as deep as the deepest pool. */
+function poolColors(depths: Float32Array): THREE.BufferAttribute {
+  let deepest = 0;
+  for (const d of depths) deepest = Math.max(deepest, d);
+  const colors = new Float32Array(depths.length * 3);
+  const color = new THREE.Color();
+  for (let c = 0; c < depths.length; c++) {
+    // Under a tenth of a millimetre is a film, not a pool.
+    if (depths[c] < 0.1) color.copy(DRY);
+    else color.copy(SHALLOW).lerp(DEEP, Math.sqrt(depths[c] / deepest));
+    colors[c * 3] = color.r;
+    colors[c * 3 + 1] = color.g;
+    colors[c * 3 + 2] = color.b;
+  }
   return new THREE.BufferAttribute(colors, 3);
 }
 
