@@ -2588,7 +2588,7 @@ dependencies = [
 
 [[package]]
 name = "omo-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "blake3",
  "crc32fast",
@@ -2625,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "open-mesh-organizer"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "omo-core",
  "serde",
