@@ -3,7 +3,7 @@
   // model's scale and layer, or its hollowing. The layer slider itself sits on the
   // scene. Scaling and hollowing only change the view: the file is never touched.
   import { BRUSH_SIZE, HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH, SEGMENT_SENSITIVITY } from '../lib/viewerSettings';
-  import type { HollowResult, RepairResult, SegmentResult, SegmentSettings } from '../lib/types';
+  import type { HollowResult, RepairFix, RepairResult, SegmentResult, SegmentSettings } from '../lib/types';
   import { cavityColor, segmentColor } from '../viewer/scene';
   import type { Tool } from './ViewerTools.svelte';
 
@@ -107,6 +107,14 @@
     repairResult: RepairResult | null;
     /** Brings out one shell in the scene; null shows all. */
     onrepairhighlight: (shell: number | null) => void;
+    onrepaircheck: () => void;
+    /** The model repaired for the view, while worked out and once done, and whether it shows. */
+    repairFix: RepairFix | null;
+    repairFixBusy: boolean;
+    repairFixError: string | null;
+    repairedShown: boolean;
+    onrepairfix: () => void;
+    onrepairedshown: (shown: boolean) => void;
     /** Width in px; dragging the left edge changes it. */
     width: number;
     onwidth: (width: number) => void;
@@ -180,6 +188,13 @@
     repairError,
     repairResult,
     onrepairhighlight,
+    onrepaircheck,
+    repairFix,
+    repairFixBusy,
+    repairFixError,
+    repairedShown,
+    onrepairfix,
+    onrepairedshown,
     width,
     onwidth,
   }: Props = $props();
@@ -228,6 +243,30 @@
     ];
   });
   const inverted = $derived(repairResult?.shells.some((s) => s.inverted) ?? false);
+  const repairClean = $derived(repairProblems.every((p) => p.count === 0) && !inverted);
+  /** What the repair did and what it left, as rows with their counts. */
+  const repairFixed = $derived(
+    repairFix
+      ? [
+          { label: 'Shells removed', count: repairFix.fixed.shells, hint: 'Inside another shell, or specks' },
+          { label: 'Triangles removed', count: repairFix.fixed.triangles, hint: 'Degenerate, duplicated or sticking into a hole' },
+          { label: 'Triangles turned', count: repairFix.fixed.flipped, hint: 'Flipped, or of a shell inside out' },
+          { label: 'Holes closed', count: repairFix.fixed.holes, hint: 'Patched with the least area' },
+        ].filter((r) => r.count > 0)
+      : [],
+  );
+  const repairLeft = $derived(
+    repairFix
+      ? [
+          { label: 'Extra shells', count: repairFix.left.shells - 1 },
+          { label: 'Holes', count: repairFix.left.holes },
+          { label: 'Non-manifold edges', count: repairFix.left.nonManifold },
+          { label: 'Flipped triangles', count: repairFix.left.flipped },
+          { label: 'Degenerate triangles', count: repairFix.left.degenerate },
+          { label: 'Duplicated triangles', count: repairFix.left.duplicate },
+        ].filter((r) => r.count > 0)
+      : [],
+  );
 
   /** Volumes come at the file's size; scaling grows them by the product of the ratios. */
   const scaleVolume = $derived(scale[0] * scale[1] * scale[2]);
@@ -500,9 +539,18 @@
     {:else if tool === 'repair'}
       <section>
         <h4>Repair</h4>
-        {#if repairBusy}
-          <p class="note">Checking the model…</p>
-        {:else if repairError}
+        {#if !repairResult}
+          <p class="note">Looks for what slicers warn about: separate shells, holes, flipped and bad triangles.</p>
+          <button
+            class="primary"
+            onclick={onrepaircheck}
+            disabled={repairBusy}
+            title="Check the model for shells, holes and bad triangles"
+          >
+            {repairBusy ? 'Checking…' : 'Check'}
+          </button>
+        {/if}
+        {#if repairError}
           <p class="note error">{repairError}</p>
         {:else if repairResult}
           <dl>
@@ -511,12 +559,55 @@
               <dd class:warn={problem.count > 0}>{problem.count.toLocaleString()}</dd>
             {/each}
           </dl>
-          {#if repairProblems.every((p) => p.count === 0) && !inverted}
+          {#if repairClean}
             <p class="note">No problems found: one closed shell, ready to slice.</p>
-          {:else if inverted}
-            <p class="note warn">The model is inside out: its triangles face inwards.</p>
+          {:else}
+            {#if inverted}
+              <p class="note warn">The model is inside out: its triangles face inwards.</p>
+            {/if}
+            {#if !repairFix}
+              <button
+                class="primary"
+                onclick={onrepairfix}
+                disabled={repairFixBusy}
+                title="Show the model repaired: inner shells and specks removed, triangles turned, holes closed"
+              >
+                {repairFixBusy ? 'Repairing…' : 'Repair'}
+              </button>
+            {/if}
           {/if}
-          {#if repairResult.shellCount > 1}
+          {#if repairFixError}
+            <p class="note error">{repairFixError}</p>
+          {:else if repairFix}
+            <div class="heading parts-heading">
+              <h4>Repaired</h4>
+              <button
+                class="toggle"
+                class:on={repairedShown}
+                onclick={() => onrepairedshown(!repairedShown)}
+                aria-pressed={repairedShown}
+                title="Switch between the repaired model and the file's"
+              >
+                {repairedShown ? 'Show original' : 'Show repaired'}
+              </button>
+            </div>
+            {#if repairFixed.length > 0}
+              <dl>
+                {#each repairFixed as row (row.label)}
+                  <dt title={row.hint}>{row.label}</dt>
+                  <dd>{row.count.toLocaleString()}</dd>
+                {/each}
+              </dl>
+            {/if}
+            {#if repairLeft.length === 0}
+              <p class="note">Clean now: one closed shell, ready to slice.</p>
+            {:else}
+              <p class="note warn">
+                Still left: {repairLeft.map((r) => `${r.count.toLocaleString()} ${r.label.toLowerCase()}`).join(', ')}.
+              </p>
+            {/if}
+          {/if}
+          {#if repairResult.shellCount > 1 && !(repairFix && repairedShown)}
             <h4 class="parts-heading">Shells ({repairResult.shellCount.toLocaleString()})</h4>
             <ul class="cavities" onmouseleave={() => onrepairhighlight(null)}>
               {#each repairResult.shells as shell, i (i)}
@@ -546,7 +637,7 @@
             <p class="note">Point at a shell to find it: the rest turns see-through.</p>
           {/if}
         {/if}
-        <p class="note">Only checks; the file stays as it is.</p>
+        <p class="note">Only the view changes; the file stays as it is.</p>
       </section>
     {:else if tool === 'hollow'}
       <section>

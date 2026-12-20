@@ -482,8 +482,9 @@ fn rescan(state: State<AppState>) {
 /// `segment/{file id}/{sensitivity}/{thickness|creases}/{loose|clean}` for the
 /// segmentation preview, `segment-volumes/{file id}` (POST, labels in the body)
 /// for the volumes of parts painted by hand, `split/{file id}` (POST, labels in
-/// the body) for the caps that close the cuts between parts and `repair/{file id}`
-/// for the check of shells, holes and bad triangles.
+/// the body) for the caps that close the cuts between parts, `repair/{file id}`
+/// for the check of shells, holes and bad triangles and `repair-fix/{file id}` for
+/// the model repaired in the view.
 fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     let response = if let Some(hash) = path.strip_prefix("/thumb/") {
@@ -516,6 +517,8 @@ fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
         split(&state, id, body)
     } else if let Some(id) = path.strip_prefix("/repair/") {
         repair(&state, id)
+    } else if let Some(id) = path.strip_prefix("/repair-fix/") {
+        repair_fix(&state, id)
     } else {
         status(StatusCode::NOT_FOUND, "")
     };
@@ -866,6 +869,62 @@ fn repair(state: &AppState, id: &str) -> tauri::http::Result<Response<Vec<u8>>> 
                     "x-shells, x-edges, x-counts",
                 )
                 .body(out)
+        }
+        Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
+    }
+}
+
+/// The model repaired for the view (`omo_core::repair::fix`), as `mesh/{file id}`
+/// sends models. `x-fixed` tells what was done
+/// (`shells removed,triangles removed,triangles turned,holes closed`) and `x-after`
+/// what is left (`shells,holes,non-manifold edges,flipped,degenerate,duplicate`).
+fn repair_fix(state: &AppState, id: &str) -> tauri::http::Result<Response<Vec<u8>>> {
+    let Ok(id) = id.parse::<i64>() else {
+        return status(StatusCode::NOT_FOUND, "");
+    };
+    let location = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.file_location(id).ok().flatten());
+    let Some(location) = location else {
+        return status(StatusCode::NOT_FOUND, "model not found");
+    };
+    let fixed = location
+        .read()
+        .map_err(|e| format!("cannot read file: {e}"))
+        .and_then(|data| {
+            wire::with_model(location.format, &data, omo_core::repair::fix).map_err(|e| e.to_string())
+        });
+    match fixed {
+        Ok((mesh, fixes, after)) => {
+            let body = wire::encode(&mesh);
+            Response::builder()
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .header(header::CONTENT_LENGTH, body.len())
+                .header(header::CACHE_CONTROL, "no-store")
+                .header(
+                    "x-fixed",
+                    format!(
+                        "{},{},{},{}",
+                        fixes.shells, fixes.triangles, fixes.flipped, fixes.holes
+                    ),
+                )
+                .header(
+                    "x-after",
+                    format!(
+                        "{},{},{},{},{},{}",
+                        after.shells.len(),
+                        after.holes,
+                        after.non_manifold.len() / 6,
+                        after.flipped,
+                        after.degenerate,
+                        after.duplicate
+                    ),
+                )
+                // Lets the page read them across origins.
+                .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "x-fixed, x-after")
+                .body(body)
         }
         Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
     }

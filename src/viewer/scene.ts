@@ -56,6 +56,9 @@ export class ModelScene {
   private repairBox: THREE.Box3Helper | null = null;
   /** The body wears the Repair action's colors. */
   private repairPainted = false;
+  /** The model as repaired for the view, shown in its place in the Repair action. */
+  private repaired: THREE.Mesh | null = null;
+  private showRepaired = false;
   /** Part of each triangle of `body`, from the segmentation preview. */
   private segments: Uint16Array | null = null;
   private showSegments = false;
@@ -652,6 +655,28 @@ export class ModelScene {
     this.paintRepair();
   }
 
+  /** The model as repaired for the view (`repair-fix/...`); null drops it. */
+  setRepaired(data: MeshData | null) {
+    if (this.repaired) {
+      this.model?.remove(this.repaired);
+      disposeMesh(this.repaired);
+      this.repaired = null;
+    }
+    if (data && this.model && this.body) {
+      const material = this.body.material as THREE.MeshStandardMaterial;
+      this.repaired = meshOf(data, material.userData.color ?? material.color.getHex(), this.clip);
+      this.model.add(this.repaired);
+    }
+    this.paintRepair();
+  }
+
+  /** Shows the repaired model in place of the file's, while the Repair action shows. */
+  setRepairedVisible(visible: boolean) {
+    this.showRepaired = visible;
+    this.repairShell = null;
+    this.paintRepair();
+  }
+
   /** Shows the check of the Repair action: problems in red, shells apart from the first in their color. */
   setRepairVisible(visible: boolean) {
     this.showRepair = visible;
@@ -673,8 +698,11 @@ export class ModelScene {
       this.repairBox.dispose();
       this.repairBox = null;
     }
-    if (this.repair) this.repair.lines.visible = this.showRepair;
+    const fixed = this.showRepair && this.showRepaired && this.repaired !== null;
+    if (this.repair) this.repair.lines.visible = this.showRepair && !fixed;
+    if (this.repaired) this.repaired.visible = fixed;
     if (!body) return;
+    body.visible = !fixed;
     const material = body.material as THREE.MeshStandardMaterial;
     const repair = this.repair;
     const triangles = body.geometry.getAttribute('position').count / 3;
@@ -709,7 +737,7 @@ export class ModelScene {
       material.transparent = shown !== null;
       material.depthWrite = shown === null;
       this.repairPainted = true;
-      if (shown !== null && !box.isEmpty() && this.model) {
+      if (shown !== null && !fixed && !box.isEmpty() && this.model) {
         // Tiny shells get a box big enough to find.
         const least = this.radius * 0.05;
         const size = box.getSize(new THREE.Vector3()).max(new THREE.Vector3(least, least, least));
@@ -1022,6 +1050,7 @@ export class ModelScene {
   private clearModel() {
     this.clearSplit();
     this.setRepair(null);
+    this.setRepaired(null);
     if (this.model) {
       this.scene.remove(this.model);
       for (const child of this.model.children as THREE.Mesh[]) disposeMesh(child);

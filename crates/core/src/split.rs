@@ -733,7 +733,7 @@ const MINIMAL_CORNERS: usize = 120;
 /// spans the inside of the limb, where the cut belongs. Worked out on up to
 /// `MINIMAL_CORNERS` corners spread along the loop; the stretches between them are
 /// fanned from their first corner.
-fn fill_minimal(cycle: &[u32], points: &[Vec3]) -> Vec<[u32; 3]> {
+pub(crate) fn fill_minimal(cycle: &[u32], points: &[Vec3]) -> Vec<[u32; 3]> {
     let at = |v: u32| points[v as usize].map(f64::from);
     let n = cycle.len();
     // Corners spread evenly along the loop's length.

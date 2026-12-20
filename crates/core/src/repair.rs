@@ -1,7 +1,8 @@
 //! Checks a model for what slicers warn about before printing: separate shells,
 //! shells inside others, holes (open edges), edges shared by more than two
 //! triangles (non-manifold), triangles facing the wrong way, and degenerate or
-//! duplicated triangles. Only reports them; the model itself is never changed.
+//! duplicated triangles; and repairs a copy for the view (`fix`). The file itself
+//! is never changed.
 //!
 //! How: the surface is welded (`Surface`). Shells are the pieces joined by shared
 //! edges. In each shell the facing of every triangle is carried across the edges
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 
 use rayon::prelude::*;
 
-use crate::mesh::{Triangle, TriangleSource, Vec3};
+use crate::mesh::{Mesh, Triangle, TriangleSource, Vec3};
 use crate::segment::Surface;
 
 /// Triangle flags in `Report::flags`.
@@ -246,6 +247,184 @@ pub fn check(src: &dyn TriangleSource) -> Report {
     }
 }
 
+/// Shells smaller than this share of the largest one's volume, and of the model's
+/// triangles, are specks to remove.
+const SPECK: f64 = 1e-3;
+
+/// What `fix` did to the model.
+#[derive(Debug, Default, PartialEq)]
+pub struct Fixes {
+    /// Shells inside another and specks, removed.
+    pub shells: usize,
+    /// Degenerate, duplicated and flap triangles removed.
+    pub triangles: usize,
+    /// Triangles turned to face out.
+    pub flipped: usize,
+    /// Holes closed.
+    pub holes: usize,
+}
+
+/// A repaired copy of the model, as slicers repair it: shells inside others and
+/// specks removed, degenerate and duplicated triangles dropped, flipped triangles
+/// and inside-out shells turned to face out, holes closed with the least-area
+/// patch. Edges shared by more than two triangles and crossing shells stay.
+/// Returns the copy, what was done and the check of the copy.
+pub fn fix(src: &dyn TriangleSource) -> (Mesh, Fixes, Report) {
+    let report = check(src);
+    let mut fixes = Fixes::default();
+    let mut tris: Vec<Triangle> = Vec::with_capacity(src.triangle_count());
+    let mut t = 0;
+    src.for_each_triangle(&mut |tri| {
+        let (flags, shell) = (report.flags[t], report.labels[t] as usize);
+        t += 1;
+        if flags & (DEGENERATE | DUPLICATE) != 0 {
+            fixes.triangles += 1;
+            return;
+        }
+        let inverted = report.shells.get(shell).is_some_and(|s| s.inverted);
+        let mut tri = *tri;
+        if (flags & FLIPPED != 0) != inverted {
+            tri.swap(1, 2);
+            fixes.flipped += 1;
+        }
+        tris.push(tri);
+    });
+    let (trimmed, surface, uses) = trim_flaps(&mut tris);
+    fixes.triangles += trimmed;
+    let patches = close_holes(&surface, &uses);
+    fixes.holes = patches.len();
+    let mut closed = Mesh::default();
+    for tri in tris.iter().chain(patches.iter().flatten()) {
+        closed.push(tri);
+    }
+
+    // Shells closed now tell better what lies inside them.
+    let report = check(&closed);
+    let main = report.shells.first().map_or(0.0, |s| s.volume);
+    let total = report.labels.len() as f64;
+    let removed: Vec<bool> = report
+        .shells
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            i > 0 && (s.inside || (s.volume < main * SPECK && (s.triangles as f64) < total * SPECK))
+        })
+        .collect();
+    fixes.shells = removed.iter().filter(|&&r| r).count();
+    if fixes.shells == 0 {
+        return (closed, fixes, report);
+    }
+    let mut mesh = Mesh::default();
+    for (tri, &shell) in closed.positions.chunks(9).zip(&report.labels) {
+        if !removed.get(shell as usize).copied().unwrap_or(false) {
+            mesh.positions.extend_from_slice(tri);
+        }
+    }
+    let after = check(&mesh);
+    (mesh, fixes, after)
+}
+
+/// Rounds of trimming flaps before closing holes.
+const FLAP_ROUNDS: usize = 4;
+
+/// The welded surface and how many triangles use each edge.
+fn open_edges_of(tris: &[Triangle]) -> (Surface, HashMap<(u32, u32), u32>) {
+    let surface = Surface::weld(tris);
+    let mut uses: HashMap<(u32, u32), u32> = HashMap::new();
+    for c in &surface.corners {
+        for k in 0..3 {
+            let (a, b) = (c[k], c[(k + 1) % 3]);
+            if a != b {
+                *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+    }
+    (surface, uses)
+}
+
+/// Removes flaps: triangles with two or more open edges, sticking into a hole. The
+/// least-area patch would lay a triangle right over them, the other way round.
+/// Returns how many were removed, and the surface left with its edge uses.
+fn trim_flaps(tris: &mut Vec<Triangle>) -> (usize, Surface, HashMap<(u32, u32), u32>) {
+    let before = tris.len();
+    let mut round = 0;
+    loop {
+        let (surface, uses) = open_edges_of(tris);
+        let flap: Vec<bool> = surface
+            .corners
+            .iter()
+            .map(|c| {
+                (0..3)
+                    .filter(|&k| {
+                        let (a, b) = (c[k], c[(k + 1) % 3]);
+                        a != b && uses[&(a.min(b), a.max(b))] == 1
+                    })
+                    .count()
+                    >= 2
+            })
+            .collect();
+        if round == FLAP_ROUNDS || !flap.contains(&true) {
+            return (before - tris.len(), surface, uses);
+        }
+        round += 1;
+        let mut t = 0;
+        tris.retain(|_| {
+            t += 1;
+            !flap[t - 1]
+        });
+    }
+}
+
+/// Patches for every hole: each run of open edges followed against the way its
+/// triangle runs it, so the patch faces the same way, and filled with the
+/// least-area triangulation.
+fn close_holes(surface: &Surface, uses: &HashMap<(u32, u32), u32>) -> Vec<Vec<Triangle>> {
+    // Open edges, turned around: from each corner, where the hole goes next.
+    let mut next: HashMap<u32, Vec<u32>> = HashMap::new();
+    for c in &surface.corners {
+        for k in 0..3 {
+            let (a, b) = (c[k], c[(k + 1) % 3]);
+            if a != b && uses[&(a.min(b), a.max(b))] == 1 {
+                next.entry(b).or_default().push(a);
+            }
+        }
+    }
+    let mut starts: Vec<u32> = next.keys().copied().collect();
+    // Hash maps iterate in a different order on every run.
+    starts.sort_unstable();
+    let mut patches = Vec::new();
+    for start in starts {
+        while next.get(&start).is_some_and(|n| !n.is_empty()) {
+            let mut cycle = vec![start];
+            let mut at = start;
+            while let Some(to) = next.get_mut(&at).and_then(|n| n.pop()) {
+                // Back at a corner already passed: the stretch since then is a loop
+                // (where two holes touch at a corner, each gets its own patch).
+                if let Some(i) = cycle.iter().position(|&c| c == to) {
+                    patches.push(patch(&cycle.split_off(i), &surface.points));
+                    if cycle.is_empty() {
+                        break;
+                    }
+                }
+                cycle.push(to);
+                at = to;
+            }
+        }
+    }
+    patches.retain(|p| !p.is_empty());
+    patches
+}
+
+fn patch(cycle: &[u32], points: &[Vec3]) -> Vec<Triangle> {
+    if cycle.len() < 3 {
+        return Vec::new();
+    }
+    crate::split::fill_minimal(cycle, points)
+        .into_iter()
+        .map(|f| f.map(|v| points[v as usize]))
+        .collect()
+}
+
 /// Runs of open edges: the pieces they make when joined at their corners.
 fn holes(loose: &[(u32, u32)]) -> usize {
     let mut ids: HashMap<u32, usize> = HashMap::new();
@@ -406,7 +585,6 @@ impl UnionFind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mesh::Mesh;
 
     /// A closed box from `lo` to `hi`, facing out.
     fn cube(mesh: &mut Mesh, lo: f32, hi: f32) {
@@ -512,6 +690,49 @@ mod tests {
         assert_eq!(report.duplicate, 1);
         assert_eq!(report.degenerate, 1);
         assert!(!report.non_manifold.is_empty());
+    }
+
+    #[test]
+    fn a_repaired_box_is_clean_and_closed() {
+        let mut mesh = Mesh::default();
+        cube(&mut mesh, 0.0, 10.0);
+        cube(&mut mesh, 4.0, 6.0);
+        let mut tris: Vec<Triangle> = mesh
+            .positions
+            .chunks(9)
+            .map(|c| [[c[0], c[1], c[2]], [c[3], c[4], c[5]], [c[6], c[7], c[8]]])
+            .collect();
+        tris[0].swap(1, 2);
+        tris.remove(11);
+        tris.remove(10);
+        tris.push(tris[3]);
+        tris.push([[0.0, 0.0, 0.0]; 3]);
+        let mut mesh = Mesh::default();
+        for t in &tris {
+            mesh.push(t);
+        }
+        let (fixed, fixes, after) = fix(&mesh);
+        assert_eq!(
+            fixes,
+            Fixes {
+                shells: 1,
+                triangles: 2,
+                flipped: 1,
+                holes: 1
+            }
+        );
+        assert_eq!(after.shells.len(), 1);
+        assert!(
+            (after.shells[0].volume - 1000.0).abs() < 1e-3,
+            "{}",
+            after.shells[0].volume
+        );
+        assert_eq!(
+            (after.holes, after.flipped, after.degenerate, after.duplicate),
+            (0, 0, 0, 0)
+        );
+        assert!(after.non_manifold.is_empty());
+        assert_eq!(fixed.positions.len() / 9, 12);
     }
 
     #[test]

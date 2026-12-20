@@ -5,6 +5,7 @@
     hollowUrl,
     imageUrl,
     meshUrl,
+    repairFixUrl,
     repairUrl,
     segmentUrl,
     segmentVolumesUrl,
@@ -17,6 +18,7 @@
     GroupInfo,
     HollowResult,
     ModelSummary,
+    RepairFix,
     RepairResult,
     SegmentResult,
     SegmentSettings,
@@ -116,10 +118,17 @@
   let splitMoved = $state(0);
   let splitCurved = $state(0);
   let splitError = $state<string | null>(null);
-  /** The check of the Repair action, run once per model when the action is first picked. */
+  /** The check of the Repair action, asked for in its panel; run once per model. */
+  let repairWanted = $state(false);
   let repairResult = $state.raw<RepairResult | null>(null);
   let repairBusy = $state(false);
   let repairError = $state<string | null>(null);
+  /** The model repaired for the view, asked for after the check, and whether it shows instead of the file's. */
+  let repairFixWanted = $state(false);
+  let repairFix = $state.raw<RepairFix | null>(null);
+  let repairFixBusy = $state(false);
+  let repairFixError = $state<string | null>(null);
+  let repairedShown = $state(true);
   /** Painting the segment parts with the brush, and the part it paints. */
   let painting = $state(false);
   let brushPart = $state(0);
@@ -292,9 +301,9 @@
     return () => abort.abort();
   });
 
-  // The check runs in Rust on the file the first time the Repair action is picked.
+  // The check runs in Rust on the file when asked for in the Repair action.
   $effect(() => {
-    const wanted = tool === 'repair' && !together && !loading && !error && meshes.length > 0;
+    const wanted = repairWanted && !together && !loading && !error && meshes.length > 0;
     if (!wanted || untrack(() => repairResult !== null || repairError !== null)) return;
     const id = current.id;
     const abort = new AbortController();
@@ -348,6 +357,46 @@
   $effect(() => {
     const on = tool === 'repair' && !together && repairResult !== null;
     untrack(() => scene)?.setRepairVisible(on);
+  });
+
+  // The repaired model is worked out in Rust on the file, once asked for.
+  $effect(() => {
+    const wanted = repairFixWanted && !together && !loading && !error && meshes.length > 0;
+    if (!wanted || untrack(() => repairFix !== null || repairFixError !== null)) return;
+    const id = current.id;
+    const abort = new AbortController();
+    repairFixBusy = true;
+    fetch(repairFixUrl(id), { signal: abort.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+        const [shells, triangles, flipped, holes] = (res.headers.get('x-fixed') ?? '').split(',').map(Number);
+        const [shellsLeft, holesLeft, nonManifold, flippedLeft, degenerate, duplicate] = (
+          res.headers.get('x-after') ?? ''
+        )
+          .split(',')
+          .map(Number);
+        scene?.setRepaired(decode(await res.arrayBuffer()));
+        repairedShown = true;
+        repairFix = {
+          fixed: { shells, triangles, flipped, holes },
+          left: { shells: shellsLeft, holes: holesLeft, nonManifold, flipped: flippedLeft, degenerate, duplicate },
+        };
+      })
+      .catch((e) => {
+        if (!abort.signal.aborted) repairFixError = e instanceof Error ? e.message : String(e);
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) repairFixBusy = false;
+      });
+    return () => {
+      abort.abort();
+      repairFixBusy = false;
+    };
+  });
+
+  $effect(() => {
+    const shown = repairedShown && repairFix !== null;
+    untrack(() => scene)?.setRepairedVisible(shown);
   });
 
   $effect(() => {
@@ -586,8 +635,12 @@
     showCavities = true;
     filled = [];
     segmentApplied = null;
+    repairWanted = false;
     repairResult = null;
     repairError = null;
+    repairFixWanted = false;
+    repairFix = null;
+    repairFixError = null;
     const loaded = list.map(() => 0);
     const totals: (number | null)[] = list.map(() => null);
     const report = () => {
@@ -807,6 +860,13 @@
       {repairError}
       {repairResult}
       onrepairhighlight={(shell) => scene?.setRepairHighlight(shell)}
+      onrepaircheck={() => (repairWanted = true)}
+      {repairFix}
+      {repairFixBusy}
+      {repairFixError}
+      {repairedShown}
+      onrepairfix={() => (repairFixWanted = true)}
+      onrepairedshown={(shown) => (repairedShown = shown)}
       {segmentParts}
       segmentMerged={segmentParts.length < (segmentResult?.parts.length ?? 0)}
       onsegmenthighlight={(parts) => scene?.setSegmentHighlight(parts)}

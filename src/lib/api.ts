@@ -112,6 +112,7 @@ export const segmentVolumesUrl = (id: number) => `${PROTOCOL_BASE}segment-volume
 /** POST the part of each triangle to get the caps closing the cuts between parts (binary; open cuts in `x-open`). */
 export const splitUrl = (id: number) => `${PROTOCOL_BASE}split/${id}`;
 export const repairUrl = (id: number) => `${PROTOCOL_BASE}repair/${id}`;
+export const repairFixUrl = (id: number) => `${PROTOCOL_BASE}repair-fix/${id}`;
 export const segmentUrl = (id: number, { sensitivity, creases, clean }: SegmentSettings) =>
   `${PROTOCOL_BASE}segment/${id}/${sensitivity}/${creases ? 'creases' : 'thickness'}/${clean ? 'clean' : 'loose'}`;
 export const imageUrl = (name: string) => `${PROTOCOL_BASE}image/${name}`;

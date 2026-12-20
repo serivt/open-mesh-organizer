@@ -257,6 +257,19 @@ export interface RepairResult {
   duplicate: number;
 }
 
+/** The model repaired for the view: what was done and what is left. */
+export interface RepairFix {
+  fixed: { shells: number; triangles: number; flipped: number; holes: number };
+  left: {
+    shells: number;
+    holes: number;
+    nonManifold: number;
+    flipped: number;
+    degenerate: number;
+    duplicate: number;
+  };
+}
+
 export interface SegmentResult {
   parts: { volume: number; triangles: number }[];
 }

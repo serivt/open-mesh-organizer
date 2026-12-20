@@ -85,7 +85,11 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     non-manifold edges, triangles flipped against most of their shell (facing
     carried across shared edges), inside-out shells, degenerate and duplicated
     triangles. Served as `repair/{id}` (shell and flags per triangle, problem edges
-    as lines; `x-shells`, `x-edges`, `x-counts`); view only, never written to a file.
+    as lines; `x-shells`, `x-edges`, `x-counts`). `fix` repairs a copy: bad
+    triangles dropped, flipped ones turned, flaps trimmed, holes closed with
+    `split::fill_minimal`, then shells inside others and specks removed; served as
+    `repair-fix/{id}` (a wire mesh; `x-fixed`, `x-after`). View only, never written
+    to a file.
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` guide images of groups (`group_images`) and models (`file_images`):
@@ -116,7 +120,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     from one pixel of depth, triangles from `triangleGrid.ts`), and shown apart with
     `setSplit` (one indexed mesh per part over the shared positions, gliding out from
     the centre and back together as separate objects; `setSplitSolo`, `setSplitCaps`); view only: the file is never changed), the Repair check painted with `setRepair` and
-    `setRepairHighlight` (shell brought out, the rest see-through), the layer and the
+    `setRepairHighlight` (shell brought out, the rest see-through) and the repaired
+    copy shown in the file's place with `setRepaired`, the layer and the
     viewer settings (`src/lib/viewerSettings.ts`).
 
 ## Design rules worth knowing
