@@ -120,7 +120,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     model's and the cavity walls' shaders discard what lies inside each hole, up to
     `MAX_CUT_HOLES`, and an open tube lines it); `computePooling`
     paints where liquid would stay in the cavities as turned now (`pooling.ts`: minimax
-    flood over the welded cavity walls from the holes, heights up the scene); segment parts are painted
+    flood over the welded cavity walls from the holes, heights up the scene; the bottom
+    of each pool marked, and `holeTo` drills to one from the nearest surface point); segment parts are painted
     with `setSegments`, brought out with `setSegmentHighlight`, merged in the view
     only with `setSegmentMerges` and painted by hand with `setBrush` (surface found
     from one pixel of depth, triangles from `triangleGrid.ts`), and shown apart with

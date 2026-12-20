@@ -5,6 +5,7 @@
   import { BRUSH_SIZE, DRILL_DIAMETER, HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH, SEGMENT_SENSITIVITY } from '../lib/viewerSettings';
   import type { HollowResult, RepairFix, RepairResult, SegmentResult, SegmentSettings } from '../lib/types';
   import { cavityColor, MAX_CUT_HOLES, segmentColor, type Hole } from '../viewer/scene';
+  import type { PoolSpot } from '../viewer/pooling';
   import type { Tool } from './ViewerTools.svelte';
 
   interface Props {
@@ -132,6 +133,9 @@
     poolingShown: boolean;
     poolingBusy: boolean;
     onfindpools: () => void;
+    /** The bottom of each pool, deepest first, and drilling a hole to drain one. */
+    poolSpots: PoolSpot[];
+    ondrillspot: (spot: PoolSpot) => void;
     onpoolingshown: (shown: boolean) => void;
     /** Width in px; dragging the left edge changes it. */
     width: number;
@@ -226,6 +230,8 @@
     poolingShown,
     poolingBusy,
     onfindpools,
+    poolSpots,
+    ondrillspot,
     onpoolingshown,
     width,
     onwidth,
@@ -1113,7 +1119,8 @@
           </div>
           <p class="note">
             Where liquid left in the cavities would stand, with the model turned as now and draining through the
-            holes: red is deepest, a good place for a hole.
+            holes: green runs dry, yellow to magenta pools deeper. The white marks are the bottoms of the pools, the
+            best places for a hole.
           </p>
           <button
             class="primary"
@@ -1126,6 +1133,24 @@
           {#if poolDeepest && poolStale}
             <p class="note warn">The model was turned or the holes changed since: find pools again.</p>
           {:else if poolDeepest}
+            {#if poolSpots.length > 0}
+              <ul class="cavities">
+                {#each poolSpots as spot, i (i)}
+                  <li>
+                    <span class="swatch round" style:background="#ff1aa8"></span>
+                    <span>Pool {i + 1}</span>
+                    <span class="amount">{mm(spot.depth)} mm</span>
+                    <button
+                      class="solo"
+                      onclick={() => ondrillspot(spot)}
+                      title="Drill a hole from the nearest point of the surface to the bottom of this pool"
+                    >
+                      Drill here
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
             <ul class="cavities">
               {#each openCavities as cavity (cavity.index)}
                 {@const deep = poolDeepest[cavity.index] ?? 0}

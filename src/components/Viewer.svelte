@@ -31,6 +31,7 @@
   import ViewerTools, { type Tool } from './ViewerTools.svelte';
   import { decode, loadMesh, type MeshData } from '../viewer/meshData';
   import { ModelScene, type Hole } from '../viewer/scene';
+  import type { PoolSpot } from '../viewer/pooling';
 
   interface Props {
     model: ModelSummary;
@@ -102,7 +103,9 @@
    * Where liquid would pool in the cavities, worked out on request for the turn and
    * holes of that moment (`poolingFor`), and whether its heat map shows.
    */
-  let pooling = $state.raw<{ depths: Float32Array; deepest: number[]; for: string } | null>(null);
+  let pooling = $state.raw<{ depths: Float32Array; deepest: number[]; spots: PoolSpot[]; for: string } | null>(
+    null,
+  );
   let poolingShown = $state(true);
   let poolingBusy = $state(false);
   const poolingFor = $derived(JSON.stringify([rotation, scale, holes.map((h) => h.at), filled]));
@@ -331,9 +334,17 @@
   });
 
   $effect(() => {
-    const depths = pooling && poolingShown && tool === 'drill' ? pooling.depths : null;
-    untrack(() => scene)?.setPooling(depths);
+    const on = pooling !== null && poolingShown && tool === 'drill';
+    untrack(() => scene)?.setPooling(on ? pooling!.depths : null, on ? pooling!.spots : []);
   });
+
+  /** Drills a hole draining `spot` from the nearest point of the surface, then finds the pools left. */
+  function drillSpot(spot: PoolSpot) {
+    const hole = scene?.holeTo(spot, settings.drillDiameter);
+    if (!hole) return;
+    holes = [...holes, hole];
+    findPools();
+  }
 
   function findPools() {
     poolingBusy = true;
@@ -943,6 +954,8 @@
       {poolingShown}
       {poolingBusy}
       onfindpools={findPools}
+      poolSpots={pooling?.spots ?? []}
+      ondrillspot={drillSpot}
       onpoolingshown={(shown) => (poolingShown = shown)}
       {segmentParts}
       segmentMerged={segmentParts.length < (segmentResult?.parts.length ?? 0)}

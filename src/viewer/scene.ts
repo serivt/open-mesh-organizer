@@ -6,7 +6,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import type { MeshData } from './meshData';
 import { TriangleGrid } from './triangleGrid';
-import { pool, type Pooling } from './pooling';
+import { FILM, pool, type Pooling, type PoolSpot } from './pooling';
 
 /** Same viewing direction as the CPU thumbnails, so the first view matches. */
 const VIEW_DIR = new THREE.Vector3(0.62, -1, 0.72).normalize();
@@ -47,6 +47,8 @@ export class ModelScene {
   private selected: Set<number> | null = null;
   /** Depth of liquid over each corner of the cavity walls, painted on them instead of the cavities' colors. */
   private pooling: Float32Array | null = null;
+  /** Marks on the bottom of each pool, where a hole drains it. */
+  private poolMarks: THREE.Group | null = null;
   /** The model see-through, with each cavity of the hollowing in its color. */
   private xray = false;
   /** The model's own mesh when it is a single part, to paint its segments on. */
@@ -401,20 +403,97 @@ export class ModelScene {
       }));
     const positions = this.hollow.geometry.getAttribute('position').array as Float32Array;
     const result = pool(positions, this.runs, this.hollow.matrixWorld.elements, drains);
-    this.setPooling(result.depths);
+    this.setPooling(result.depths, result.spots);
     return result;
   }
 
-  /** Paints the depth of pooled liquid on the cavity walls; null brings the cavities' colors back. */
-  setPooling(depths: Float32Array | null) {
+  /**
+   * Paints the depth of pooled liquid on the cavity walls and marks the bottom of
+   * each pool, seen through the model; null brings the cavities' colors back.
+   */
+  setPooling(depths: Float32Array | null, spots: PoolSpot[] = []) {
     this.pooling = depths;
+    if (this.poolMarks) {
+      this.poolMarks.parent?.remove(this.poolMarks);
+      for (const mark of this.poolMarks.children as THREE.Mesh[]) {
+        mark.geometry.dispose();
+        (mark.material as THREE.Material).dispose();
+      }
+      this.poolMarks = null;
+    }
     if (!this.hollow) return;
     const triangles = this.runs.reduce((n, r) => n + r.triangles, 0);
+    const on = depths !== null && depths.length === triangles * 3;
     this.hollow.geometry.setAttribute(
       'color',
-      depths && depths.length === triangles * 3 ? poolColors(depths) : cavityColors(triangles, this.runs, this.selected),
+      on ? poolColors(depths) : cavityColors(triangles, this.runs, this.selected),
     );
+    // The rest fades further, so the pools stand out.
+    for (const mesh of [this.body, ...this.supports]) {
+      const material = mesh?.material as THREE.MeshStandardMaterial | undefined;
+      if (material?.transparent) material.opacity = on ? 0.08 : 0.18;
+    }
+    if (on && spots.length > 0 && this.model) {
+      this.poolMarks = new THREE.Group();
+      const size = Math.max(0.8, this.radius * 0.025) / Math.max(...this.scale.toArray());
+      spots.forEach((spot, i) => {
+        // The deepest pool's mark is the largest.
+        const scale = i === 0 ? 1.4 : 1;
+        for (const [geometry, color] of [
+          [new THREE.SphereGeometry(size * 0.45 * scale, 16, 12), POOL_MARK],
+          [new THREE.TorusGeometry(size * scale, size * 0.12 * scale, 8, 32), POOL_RING],
+        ] as const) {
+          const mark = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color, depthTest: false }));
+          mark.position.fromArray(spot.at);
+          // Rings lie flat, like the pool's surface.
+          mark.renderOrder = 4;
+          this.poolMarks!.add(mark);
+        }
+      });
+      this.model.add(this.poolMarks);
+    }
     this.requestRender();
+  }
+
+  /**
+   * A hole `diameter` mm wide draining `spot`: straight from the nearest point of the
+   * model's surface to the bottom of the pool, in the model's coordinates.
+   */
+  holeTo(spot: PoolSpot, diameter: number): Hole | null {
+    const body = this.body;
+    if (!body) return null;
+    const positions = body.geometry.getAttribute('position').array as Float32Array;
+    this.triangleGrid ??= new TriangleGrid(positions);
+    const scale = this.scale.toArray() as [number, number, number];
+    const c = new THREE.Vector3();
+    let best: THREE.Vector3 | null = null;
+    let bestDistance = Infinity;
+    for (let reach = 2; reach <= 64 && !best; reach *= 2) {
+      this.triangleGrid.near(spot.at, reach, scale, (t) => {
+        c.set(
+          (positions[t * 9] + positions[t * 9 + 3] + positions[t * 9 + 6]) / 3,
+          (positions[t * 9 + 1] + positions[t * 9 + 4] + positions[t * 9 + 7]) / 3,
+          (positions[t * 9 + 2] + positions[t * 9 + 5] + positions[t * 9 + 8]) / 3,
+        );
+        const d = Math.hypot(
+          (c.x - spot.at[0]) * scale[0],
+          (c.y - spot.at[1]) * scale[1],
+          (c.z - spot.at[2]) * scale[2],
+        );
+        if (d < bestDistance) [bestDistance, best] = [d, c.clone()];
+      });
+    }
+    if (!best) return null;
+    const at = best as THREE.Vector3;
+    const toSpot = new THREE.Vector3(...spot.at).sub(at);
+    const dir = toSpot.clone().normalize();
+    return {
+      at: at.toArray() as [number, number, number],
+      dir: dir.toArray() as [number, number, number],
+      length: toSpot.length() + HOLE_INTO_CAVITY,
+      diameter,
+      cavity: spot.cavity,
+    };
   }
 
   /** Fills the cavities of the hollowing at `indices` back to solid; the rest stay hollow. */
@@ -915,14 +994,17 @@ export class ModelScene {
    */
   setCavitiesVisible(visible: boolean) {
     this.xray = visible;
-    for (const mesh of (this.model?.children ?? []) as THREE.Mesh[]) {
+    for (const mesh of this.model?.children ?? []) {
+      // Groups of holes and marks keep their own look.
+      if (!(mesh instanceof THREE.Mesh)) continue;
       const material = mesh.material as THREE.MeshStandardMaterial;
       if (mesh === this.hollow) {
         material.vertexColors = visible;
         material.color.set(visible ? 0xffffff : HOLLOW_COLOR);
       } else {
         material.transparent = visible;
-        material.opacity = visible ? 0.18 : 1;
+        // Fainter still while pools are painted, so they stand out.
+        material.opacity = visible ? (this.pooling ? 0.08 : 0.18) : 1;
         material.depthWrite = !visible;
       }
       material.needsUpdate = true;
@@ -1475,21 +1557,28 @@ function cavityColors(triangles: number, runs: Run[], selected: Set<number> | nu
   return new THREE.BufferAttribute(colors, 3);
 }
 
-/** Dry walls, and liquid from shallow to deepest, for the pooling heat map. */
-const DRY = new THREE.Color(0x56606e);
-const SHALLOW = new THREE.Color(0xffd60a);
-const DEEP = new THREE.Color(0xe5484d);
+/** Dry walls, green: liquid runs off them; and the ramp of liquid from shallow to deepest. */
+const DRY = new THREE.Color(0x2fbf71);
+const POOL_RAMP = [0xffe14d, 0xff8c1a, 0xff2d2d, 0xff1aa8].map((c) => new THREE.Color(c));
+/** The bottom of a pool, where a hole drains it. */
+const POOL_MARK = 0xffffff;
+const POOL_RING = 0xff1aa8;
 
-/** Heat map of pooled liquid: dry walls grey, the rest from yellow to red as deep as the deepest pool. */
+/** Heat map of pooled liquid: dry walls green, the rest from yellow through red to magenta, deepest. */
 function poolColors(depths: Float32Array): THREE.BufferAttribute {
   let deepest = 0;
   for (const d of depths) deepest = Math.max(deepest, d);
   const colors = new Float32Array(depths.length * 3);
   const color = new THREE.Color();
+  const last = POOL_RAMP.length - 1;
   for (let c = 0; c < depths.length; c++) {
-    // Under a tenth of a millimetre is a film, not a pool.
-    if (depths[c] < 0.1) color.copy(DRY);
-    else color.copy(SHALLOW).lerp(DEEP, Math.sqrt(depths[c] / deepest));
+    if (depths[c] < FILM) {
+      color.copy(DRY);
+    } else {
+      const t = Math.sqrt(depths[c] / deepest) * last;
+      const i = Math.min(last - 1, Math.floor(t));
+      color.copy(POOL_RAMP[i]).lerp(POOL_RAMP[i + 1], t - i);
+    }
     colors[c * 3] = color.r;
     colors[c * 3 + 1] = color.g;
     colors[c * 3 + 2] = color.b;

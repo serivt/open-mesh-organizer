@@ -15,7 +15,22 @@ export interface Pooling {
   depths: Float32Array;
   /** Deepest pool per cavity, in mm; 0 when it drains fully. */
   deepest: number[];
+  /** The bottom of each pool, where a hole drains it all, deepest first. */
+  spots: PoolSpot[];
 }
+
+/** The lowest point of one pool, in the wall's coordinates. */
+export interface PoolSpot {
+  at: [number, number, number];
+  depth: number;
+  cavity: number;
+}
+
+/** Liquid shallower than this (mm) is a film, not a pool. */
+export const FILM = 0.1;
+/** Pools worth a hole: deeper than this (mm), and at most this many. */
+const SPOT_DEPTH = 0.3;
+const MAX_SPOTS = 12;
 
 /** A hole's end inside a cavity, in the wall's coordinates, and how far around it drains. */
 export interface Drain {
@@ -127,7 +142,36 @@ export function pool(
   }
   const depths = new Float32Array(corners);
   for (let c = 0; c < corners; c++) depths[c] = depthOf[corner[c]];
-  return { depths, deepest };
+
+  // Each pool (wet corners joined by edges) and its deepest corner.
+  const seen = new Uint8Array(count);
+  const spots: PoolSpot[] = [];
+  for (let start = 0; start < count; start++) {
+    if (seen[start] || depthOf[start] < FILM) continue;
+    seen[start] = 1;
+    let bottom = start;
+    const stack = [start];
+    while (stack.length > 0) {
+      const v = stack.pop()!;
+      if (depthOf[v] > depthOf[bottom]) bottom = v;
+      for (let i = degree[v]; i < degree[v + 1]; i++) {
+        const u = next[i];
+        if (!seen[u] && depthOf[u] >= FILM) {
+          seen[u] = 1;
+          stack.push(u);
+        }
+      }
+    }
+    if (depthOf[bottom] >= SPOT_DEPTH) {
+      spots.push({
+        at: [point[bottom * 3], point[bottom * 3 + 1], point[bottom * 3 + 2]],
+        depth: depthOf[bottom],
+        cavity: cavityOf[bottom],
+      });
+    }
+  }
+  spots.sort((a, b) => b.depth - a.depth);
+  return { depths, deepest, spots: spots.slice(0, MAX_SPOTS) };
 }
 
 /** Binary min-heap of corners by level; a corner may be in it more than once, stale ones are skipped. */
