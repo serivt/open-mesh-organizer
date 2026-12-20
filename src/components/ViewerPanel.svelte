@@ -6,6 +6,7 @@
   import type { HollowResult, RepairFix, RepairResult, SegmentResult, SegmentSettings } from '../lib/types';
   import { cavityColor, MAX_CUT_HOLES, segmentColor, type Hole } from '../viewer/scene';
   import type { PoolSpot } from '../viewer/pooling';
+  import { bestOf, better, type OrientParts, type Survey } from '../viewer/orient';
   import type { Tool } from './ViewerTools.svelte';
 
   interface Props {
@@ -110,6 +111,20 @@
     repairResult: RepairResult | null;
     /** Brings out one shell in the scene; null shows all. */
     onrepairhighlight: (shell: number | null) => void;
+    /** The Orient action: the survey of every side facing the plate, and the side facing it now. */
+    orientSurvey: Survey | null;
+    /** The model was scaled since the survey. */
+    orientStale: boolean;
+    orientBusy: boolean;
+    orientError: string | null;
+    orientNow: { parts: OrientParts; score: number } | null;
+    showOrientSphere: boolean;
+    showOrientMap: boolean;
+    onorientanalyze: () => void;
+    /** Turns the model so `down` (of the scaled model) faces the plate. */
+    onorientapply: (down: [number, number, number]) => void;
+    onorientsphere: (on: boolean) => void;
+    onorientmap: (on: boolean) => void;
     onrepaircheck: () => void;
     /** The model repaired for the view, while worked out and once done, and whether it shows. */
     repairFix: RepairFix | null;
@@ -216,6 +231,17 @@
     repairError,
     repairResult,
     onrepairhighlight,
+    orientSurvey,
+    orientStale,
+    orientBusy,
+    orientError,
+    orientNow,
+    showOrientSphere,
+    showOrientMap,
+    onorientanalyze,
+    onorientapply,
+    onorientsphere,
+    onorientmap,
     onrepaircheck,
     repairFix,
     repairFixBusy,
@@ -367,6 +393,14 @@
   });
 
   $effect(() => onselect(checked));
+
+  /** The best ways to lay the model, really different from each other. */
+  const orientBest = $derived(orientSurvey ? bestOf(orientSurvey, 3) : []);
+  /** How an orientation's score reads: 0 the best of the model's, 1 the worst. */
+  const verdict = (score: number) =>
+    score < 0.25 ? { word: 'Good', color: '#2fbf71' } : score < 0.55 ? { word: 'Fair', color: '#d9a240' } : { word: 'Poor', color: '#e5484d' };
+  const down = (survey: Survey, i: number) =>
+    [survey.downs[i * 3], survey.downs[i * 3 + 1], survey.downs[i * 3 + 2]] as [number, number, number];
 
   /** Holes into each open cavity; a hole into a filled one drains nothing. */
   const drains = $derived.by(() => {
@@ -1209,6 +1243,84 @@
             {undrained > 0
               ? `${undrained} ${undrained === 1 ? 'cavity has' : 'cavities have'} no hole: resin stays trapped.`
               : 'Every cavity drains.'} Two holes per cavity let air in as the resin drains.
+          </p>
+        {/if}
+        <p class="note">Only the view changes; the file stays as it is.</p>
+      </section>
+
+      {@render rotationSection()}
+    {:else if tool === 'orient'}
+      <section>
+        <h4>Orient <span class="beta" title="Beta: a guide from general rules, not a print simulation">beta</span></h4>
+        <p class="note">
+          Rates every way to lay the model for resin printing: area needing supports, islands, suction cups, flat
+          areas towards the plate and height.
+        </p>
+        <button class="primary" onclick={onorientanalyze} disabled={orientBusy} title="Rate every way to lay the model">
+          {orientBusy ? 'Analyzing…' : orientSurvey && !orientStale ? 'Analyze again' : 'Analyze'}
+        </button>
+        {#if orientError}
+          <p class="note error">{orientError}</p>
+        {:else if orientSurvey}
+          {#if orientStale}
+            <p class="note warn">The model was scaled since: analyze again.</p>
+          {/if}
+          <div class="heading cavities-heading">
+            <h4>Now</h4>
+            {#if orientNow}
+              {@const v = verdict(orientNow.score)}
+              <b style:color={v.color}>{v.word}</b>
+            {/if}
+          </div>
+          {#if orientNow}
+            <p class="note">Better than {Math.round(better(orientNow.score, orientSurvey) * 100)}% of the ways to lay it.</p>
+            <dl>
+              <dt title="Faces towards the plate at less than about 45° from flat">Needs supports</dt>
+              <dd>{Math.round(orientNow.parts.overhang * 100)}% of the surface</dd>
+              <dt title="Points lower than everything around them: they start printing in mid resin">Islands</dt>
+              <dd class:warn={orientNow.parts.islands > 1}>{orientNow.parts.islands}</dd>
+              <dt title="Hollows opening towards the plate: they seal and pull on each peel">Suction cups</dt>
+              <dd class:warn={orientNow.parts.cups > 1}>{orientNow.parts.cups > 1 ? volume(orientNow.parts.cups) : 'none'}</dd>
+              <dt title="Area lying flat towards the plate: one large layer that peels hard">Flat to the plate</dt>
+              <dd>{Math.round(orientNow.parts.flat * 100)}%</dd>
+              <dt>Height</dt>
+              <dd>{mm(orientNow.parts.height)} mm</dd>
+            </dl>
+          {:else}
+            <p class="note">Measuring…</p>
+          {/if}
+          <h4 class="parts-heading">Best ways to lay it</h4>
+          <ul class="cavities">
+            {#each orientBest as i, rank (i)}
+              {@const v = verdict(orientSurvey.scores[i])}
+              {@const p = orientSurvey.parts[i]}
+              <li>
+                <span class="swatch round" style:background={v.color}></span>
+                <span title="{Math.round(p.overhang * 100)}% supports, {p.islands} islands, {mm(p.height)} mm high">
+                  Option {rank + 1}
+                </span>
+                <span class="amount">{Math.round(p.overhang * 100)}% · {p.islands} isl.</span>
+                <button class="solo" onclick={() => onorientapply(down(orientSurvey, i))} title="Lay the model this way">
+                  Apply
+                </button>
+              </li>
+            {/each}
+          </ul>
+          <div class="heading cavities-heading">
+            <h4>Show</h4>
+          </div>
+          <div class="segmented" role="group" aria-label="Show">
+            <button class:on={showOrientSphere} aria-pressed={showOrientSphere} onclick={() => onorientsphere(!showOrientSphere)}>
+              Sphere
+            </button>
+            <button class:on={showOrientMap} aria-pressed={showOrientMap} onclick={() => onorientmap(!showOrientMap)}>
+              Model map
+            </button>
+          </div>
+          <p class="note">
+            The sphere around the model shows how each side does facing the plate: green good, red bad. Click it to lay
+            that side down. On the model, green to red needs supports more, red spots are islands and purple suction
+            cups.
           </p>
         {/if}
         <p class="note">Only the view changes; the file stays as it is.</p>

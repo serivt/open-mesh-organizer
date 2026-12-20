@@ -7,6 +7,8 @@
     meshUrl,
     repairFixUrl,
     cavitiesUrl,
+    orientMapUrl,
+    orientUrl,
     repairUrl,
     saveModel,
     segmentUrl,
@@ -34,7 +36,8 @@
   import SaveDialog from './SaveDialog.svelte';
   import ViewerTools, { type Tool } from './ViewerTools.svelte';
   import { decode, loadMesh, type MeshData } from '../viewer/meshData';
-  import { MAX_CUT_HOLES, ModelScene, type Hole } from '../viewer/scene';
+  import { MAX_CUT_HOLES, ModelScene, turnFacingDown, type Hole } from '../viewer/scene';
+  import { rate, readSurvey, type OrientParts, type Survey } from '../viewer/orient';
   import type { PoolSpot } from '../viewer/pooling';
 
   interface Props {
@@ -105,6 +108,19 @@
   let existing = $state.raw<{ cavities: { volume: number; start: number; count: number }[]; wall: number | null } | null>(
     null,
   );
+  /**
+   * The Orient action: how each side of the model would do facing the plate, worked
+   * out on request at the scale of that moment (`orientFor`), and how the side facing
+   * it now does, with its map on the model.
+   */
+  let orientSurvey = $state.raw<(Survey & { for: string }) | null>(null);
+  let orientBusy = $state(false);
+  let orientError = $state<string | null>(null);
+  let orientNow = $state.raw<{ parts: OrientParts; score: number } | null>(null);
+  let orientMarks = $state.raw<Uint8Array | null>(null);
+  let showOrientSphere = $state(true);
+  let showOrientMap = $state(true);
+  const orientFor = $derived(JSON.stringify(scale));
   /** The dialog asking how to save the changes is open. */
   let saving = $state(false);
   /** Holes drilled in the view to drain the cavities, and the one pointed at in the panel. */
@@ -282,7 +298,8 @@
 
   // The rings to turn the model show in the Model and Drill Holes actions, once a single model is on screen.
   $effect(() => {
-    const on = (tool === 'model' || tool === 'drill') && !together && !loading && !error && meshes.length > 0;
+    const on =
+      (tool === 'model' || tool === 'drill' || tool === 'orient') && !together && !loading && !error && meshes.length > 0;
     untrack(() => scene)?.setRotationGizmo(on);
   });
 
@@ -407,6 +424,80 @@
       })
       .catch(() => {});
     return () => abort.abort();
+  });
+
+  function analyzeOrientations() {
+    const id = current.id;
+    const factors = scale;
+    const key = orientFor;
+    orientBusy = true;
+    orientError = null;
+    fetch(orientUrl(id, factors))
+      .then(async (res) => {
+        if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+        const survey = readSurvey(await res.arrayBuffer());
+        if (current.id === id) orientSurvey = { ...survey, for: key };
+      })
+      .catch((e) => {
+        if (current.id === id) orientError = e instanceof Error ? e.message : String(e);
+      })
+      .finally(() => {
+        if (current.id === id) orientBusy = false;
+      });
+  }
+
+  // A new model, or another part: nothing surveyed yet.
+  $effect(() => {
+    current;
+    orientSurvey = null;
+    orientNow = null;
+    orientMarks = null;
+    orientError = null;
+  });
+
+  $effect(() => {
+    const on = tool === 'orient' && !together && showOrientSphere ? orientSurvey : null;
+    untrack(() => scene)?.setOrientSphere(on);
+    untrack(() => scene)?.setOrientPick(
+      tool === 'orient' && orientSurvey ? (down) => (rotation = turnFacingDown(down)) : null,
+    );
+  });
+
+  // The side facing the plate now, measured a moment after the model stops turning.
+  $effect(() => {
+    const survey = orientSurvey;
+    const on = tool === 'orient' && !together && survey !== null;
+    rotation;
+    const factors = scale;
+    const id = current.id;
+    if (!on) {
+      orientNow = null;
+      orientMarks = null;
+      return;
+    }
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      const down = untrack(() => scene)?.facingDown;
+      if (!down) return;
+      fetch(orientMapUrl(id, factors, down), { signal: abort.signal })
+        .then(async (res) => {
+          if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+          const [overhang, islands, cups, flat, height] = (res.headers.get('x-parts') ?? '').split(',').map(Number);
+          const parts = { overhang, islands, cups, flat, height };
+          orientMarks = new Uint8Array(await res.arrayBuffer());
+          orientNow = { parts, score: rate(parts, survey!) };
+        })
+        .catch(() => {});
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  });
+
+  $effect(() => {
+    const marks = tool === 'orient' && showOrientMap ? orientMarks : null;
+    untrack(() => scene)?.setOrientMap(marks);
   });
 
   // The check runs in Rust on the file when asked for in the Repair action.
@@ -1060,6 +1151,17 @@
       {repairError}
       {repairResult}
       onrepairhighlight={(shell) => scene?.setRepairHighlight(shell)}
+      {orientSurvey}
+      orientStale={orientSurvey !== null && orientSurvey.for !== orientFor}
+      {orientBusy}
+      {orientError}
+      {orientNow}
+      {showOrientSphere}
+      {showOrientMap}
+      onorientanalyze={analyzeOrientations}
+      onorientapply={(down) => (rotation = turnFacingDown(down))}
+      onorientsphere={(on) => (showOrientSphere = on)}
+      onorientmap={(on) => (showOrientMap = on)}
       onrepaircheck={() => (repairWanted = true)}
       {repairFix}
       {repairFixBusy}

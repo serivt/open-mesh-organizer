@@ -641,8 +641,9 @@ fn rescan(state: State<AppState>) {
 /// for the volumes of parts painted by hand, `split/{file id}` (POST, labels in
 /// the body) for the caps that close the cuts between parts, `repair/{file id}`
 /// for the check of shells, holes and bad triangles and `repair-fix/{file id}` for
-/// the model repaired in the view and `cavities/{file id}` for the cavities the app
-/// hollowed out of a model it saved.
+/// the model repaired in the view, `cavities/{file id}` for the cavities the app
+/// hollowed out of a model it saved, and `orient/{file id}/{sx}/{sy}/{sz}` and
+/// `orient-map/{file id}/{sx}/{sy}/{sz}/{dx}/{dy}/{dz}` for the Orient action.
 fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     let response = if let Some(hash) = path.strip_prefix("/thumb/") {
@@ -679,6 +680,10 @@ fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
         repair_fix(&state, id)
     } else if let Some(id) = path.strip_prefix("/cavities/") {
         cavities(&state, id)
+    } else if let Some(params) = path.strip_prefix("/orient-map/") {
+        orient_map(&state, params)
+    } else if let Some(params) = path.strip_prefix("/orient/") {
+        orient(&state, params)
     } else {
         status(StatusCode::NOT_FOUND, "")
     };
@@ -1030,6 +1035,118 @@ fn repair(state: &AppState, id: &str) -> tauri::http::Result<Response<Vec<u8>>> 
                 )
                 .body(out)
         }
+        Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
+    }
+}
+
+/// Orientations surveyed for the Orient action.
+const ORIENTATIONS: usize = 512;
+
+/// The model at `id` scaled by the factors in `params` (after the id), and the
+/// numbers that follow them.
+fn model_and_numbers(params: &str, numbers: usize) -> Option<(i64, [f32; 3], Vec<f64>)> {
+    let parts: Vec<&str> = params.split('/').collect();
+    if parts.len() != 4 + numbers {
+        return None;
+    }
+    let id = parts[0].parse().ok()?;
+    let scale = [1, 2, 3].map(|i| parts[i].parse::<f32>().ok());
+    let scale = [scale[0]?, scale[1]?, scale[2]?];
+    let rest = parts[4..]
+        .iter()
+        .map(|p| p.parse().ok())
+        .collect::<Option<Vec<f64>>>()?;
+    Some((id, scale, rest))
+}
+
+/// How printing would go with each of `ORIENTATIONS` directions of the model (at the
+/// scale on screen) facing the plate (`omo_core::orient::survey`): little-endian
+/// `f32`s, 8 per direction, the direction (x, y, z, in the scaled model's frame) and
+/// its overhang share, islands, cups (mm³), flat share and height (mm).
+fn orient(state: &AppState, params: &str) -> tauri::http::Result<Response<Vec<u8>>> {
+    let Some((id, scale, _)) = model_and_numbers(params, 0) else {
+        return status(StatusCode::NOT_FOUND, "");
+    };
+    let location = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.file_location(id).ok().flatten());
+    let Some(location) = location else {
+        return status(StatusCode::NOT_FOUND, "model not found");
+    };
+    let survey = location
+        .read()
+        .map_err(|e| format!("cannot read file: {e}"))
+        .and_then(|data| {
+            wire::with_model(location.format, &data, |m| {
+                omo_core::orient::survey(m, scale, ORIENTATIONS)
+            })
+            .map_err(|e| e.to_string())
+        });
+    match survey {
+        Ok(all) => {
+            let mut body = Vec::with_capacity(all.len() * 32);
+            for (d, p) in &all {
+                for v in [
+                    d[0],
+                    d[1],
+                    d[2],
+                    p.overhang,
+                    p.islands as f64,
+                    p.cups,
+                    p.flat,
+                    p.height,
+                ] {
+                    body.extend_from_slice(&(v as f32).to_le_bytes());
+                }
+            }
+            Response::builder()
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .header(header::CONTENT_LENGTH, body.len())
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(body)
+        }
+        Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
+    }
+}
+
+/// How printing would go with one direction of the model facing the plate, and
+/// each triangle's mark (`omo_core::orient::map`): a byte per triangle in the order
+/// of `mesh/{file id}`; the parts in `x-parts` as
+/// `overhang,islands,cups,flat,height`.
+fn orient_map(state: &AppState, params: &str) -> tauri::http::Result<Response<Vec<u8>>> {
+    let Some((id, scale, down)) = model_and_numbers(params, 3) else {
+        return status(StatusCode::NOT_FOUND, "");
+    };
+    let location = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.file_location(id).ok().flatten());
+    let Some(location) = location else {
+        return status(StatusCode::NOT_FOUND, "model not found");
+    };
+    let down = [down[0], down[1], down[2]];
+    let mapped = location
+        .read()
+        .map_err(|e| format!("cannot read file: {e}"))
+        .and_then(|data| {
+            wire::with_model(location.format, &data, |m| omo_core::orient::map(m, scale, down))
+                .map_err(|e| e.to_string())
+        });
+    match mapped {
+        Ok((p, marks)) => Response::builder()
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::CONTENT_LENGTH, marks.len())
+            .header(header::CACHE_CONTROL, "no-store")
+            .header(
+                "x-parts",
+                format!("{},{},{},{},{}", p.overhang, p.islands, p.cups, p.flat, p.height),
+            )
+            // Lets the page read them across origins.
+            .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "x-parts")
+            .body(marks),
         Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
     }
 }

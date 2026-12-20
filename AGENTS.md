@@ -106,6 +106,13 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     the app knows the cavities it made instead of guessing from shells. Served as
     `cavities/{id}` (`x-cavities`, `x-wall`); the viewer shows them as the hollowing,
     for Fill Cavity and Drill Holes, until another is applied.
+  - `orient.rs` how printing in resin would go with each side of a model facing the
+    plate (Orient action): overhangs needing supports, islands (minima of height
+    standing out by more than a grid cell, from a union-find sweep up the heights),
+    suction cups (liquid held with gravity turned away from the plate, minimax flood
+    per piece), flat area towards the plate and height; on the model clustered into a
+    128-cell grid. `survey` rates 512 directions (`orient/{id}/{sx}/{sy}/{sz}`, 8 `f32`
+    each), `map` one and marks each triangle (`orient-map/...`, a byte each).
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` guide images of groups (`group_images`) and models (`file_images`):
@@ -126,10 +133,11 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     never slows down startup. The layer preview (`LayerSlider.svelte`, on the scene)
     only clips the model at a height and fills the section through stencil parity,
     which does not depend on winding; it is not slicing. Floating actions on the scene
-    (`ViewerTools.svelte`: Model, Repair, Hollow, Fill Cavity, Drill Holes, Segment, and
-    Save, which opens `SaveDialog.svelte`) pick what `ViewerPanel.svelte`
+    (`ViewerTools.svelte`: Model, Repair, Hollow, Fill Cavity, Drill Holes, Segment,
+    Orient, and Save, which opens `SaveDialog.svelte`) pick what `ViewerPanel.svelte`
     shows: the scale, turn and hollowing previews (`ModelScene.setScale`,
-    `setRotation` with three's `TransformControls` rings in the Model and Drill Holes actions, resting
+    `setRotation` with three's `TransformControls` rings in the Model, Drill Holes and
+    Orient actions, resting
     the turned model on the bed from every vertex; `setHollow`,
     `setFilled` drops a filled cavity's run of triangles; `setDrill` drills drain holes
     on a click (normal from the triangles around the depth-picked point, raycast to
@@ -147,7 +155,10 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     `setSplit` (one indexed mesh per part over the shared positions, gliding out from
     the centre and back together as separate objects; `setSplitSolo`, `setSplitCaps`); view only: the file is never changed), the Repair check painted with `setRepair` and
     `setRepairHighlight` (shell brought out, the rest see-through) and the repaired
-    copy shown in the file's place with `setRepaired`, the layer and the
+    copy shown in the file's place with `setRepaired`, the Orient action's sphere
+    around the model (`setOrientSphere`, colored by rank of `orient.ts`'s scores, its
+    far half only; a click lays that side down, `turnFacingDown`) and map on it
+    (`setOrientMap`), the layer and the
     viewer settings (`src/lib/viewerSettings.ts`).
 
 ## Design rules worth knowing

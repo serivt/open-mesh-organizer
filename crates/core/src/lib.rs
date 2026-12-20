@@ -7,6 +7,7 @@ pub mod files;
 pub mod hollow;
 pub mod images;
 pub mod mesh;
+pub mod orient;
 pub mod render;
 pub mod repair;
 pub mod scan;

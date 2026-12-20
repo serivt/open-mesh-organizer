@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type Tool = 'model' | 'repair' | 'hollow' | 'fill' | 'drill' | 'segment';
+  export type Tool = 'model' | 'repair' | 'hollow' | 'fill' | 'drill' | 'segment' | 'orient';
 </script>
 
 <script lang="ts">
@@ -103,6 +103,20 @@
     </svg>
     <span>Segment</span>
     <span class="beta">beta</span>
+  </button>
+  <button
+    class:active={tool === 'orient'}
+    onclick={() => ontool('orient')}
+    disabled={!canHollow}
+    aria-pressed={tool === 'orient'}
+    title={canHollow ? 'Find the best way to lay the model for printing' : 'Show a single part to orient it'}
+  >
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <circle cx="12" cy="12" r="8" />
+      <path d="M12 4v3M12 17v3M4 12h3M17 12h3" />
+      <path d="M14.5 9.5l-1.5 3.5-3.5 1.5 1.5-3.5z" />
+    </svg>
+    <span>Orient</span>
   </button>
   <button
     onclick={onsave}

@@ -7,6 +7,7 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import type { MeshData } from './meshData';
 import { TriangleGrid } from './triangleGrid';
 import { FILM, pool, type Pooling, type PoolSpot } from './pooling';
+import type { Survey } from './orient';
 
 /** Same viewing direction as the CPU thumbnails, so the first view matches. */
 const VIEW_DIR = new THREE.Vector3(0.62, -1, 0.72).normalize();
@@ -81,6 +82,13 @@ export class ModelScene {
     holeDir: { value: Array.from({ length: MAX_CUT_HOLES }, () => new THREE.Vector3()) },
     holeSize: { value: Array.from({ length: MAX_CUT_HOLES }, () => new THREE.Vector3()) },
   };
+  /** The Orient action's sphere around the model, colored by how each side does facing the plate. */
+  private orientSphere: THREE.Mesh | null = null;
+  /** Called with the side clicked on the sphere, in the scaled model's frame. */
+  private orientPick: ((down: [number, number, number]) => void) | null = null;
+  private orientDownAt: { x: number; y: number } | null = null;
+  /** The body wears the Orient action's map of supports, islands and cups. */
+  private orientPainted = false;
   /** The model as repaired for the view, shown in its place in the Repair action. */
   private repaired: THREE.Mesh | null = null;
   private showRepaired = false;
@@ -198,6 +206,8 @@ export class ModelScene {
     canvas.addEventListener('pointerdown', this.drillDown);
     canvas.addEventListener('pointerup', this.drillUp);
     canvas.addEventListener('pointerleave', this.drillLeave);
+    canvas.addEventListener('pointerdown', this.orientDown);
+    canvas.addEventListener('pointerup', this.orientUp);
 
     this.resize = new ResizeObserver(() => this.fitCanvas());
     this.resize.observe(canvas.parentElement ?? canvas);
@@ -351,6 +361,7 @@ export class ModelScene {
     this.scene.add(this.bed);
 
     this.height = size.z;
+    this.placeOrientSphere(size.z);
     this.radius = Math.max(size.length() / 2, 1);
     // Only drawn where the model is, so it just has to cover it.
     this.cap.scale.setScalar(this.radius * 4);
@@ -922,8 +933,8 @@ export class ModelScene {
 
   private paintSegments() {
     const body = this.body;
-    // The Repair action paints the body while it shows; segments wait until it stops.
-    if (!body || this.repairPainted) return;
+    // The Repair and Orient actions paint the body while they show; segments wait.
+    if (!body || this.repairPainted || this.orientPainted) return;
     const material = body.material as THREE.MeshStandardMaterial;
     const labels = this.segments;
     const triangles = body.geometry.getAttribute('position').count / 3;
@@ -1055,6 +1066,8 @@ export class ModelScene {
     this.canvas.removeEventListener('pointerdown', this.drillDown);
     this.canvas.removeEventListener('pointerup', this.drillUp);
     this.canvas.removeEventListener('pointerleave', this.drillLeave);
+    this.canvas.removeEventListener('pointerdown', this.orientDown);
+    this.canvas.removeEventListener('pointerup', this.orientUp);
     this.gizmo.dispose();
     this.clearModel();
     for (const mesh of [this.cap, this.ring]) {
@@ -1260,6 +1273,144 @@ export class ModelScene {
     }
   };
 
+  /**
+   * The Orient action's sphere: each point of it colored by how printing goes with
+   * that side of the model facing the plate (green best, red worst). It turns with
+   * the model. Null takes it away.
+   */
+  setOrientSphere(survey: Survey | null) {
+    if (this.orientSphere) {
+      this.scene.remove(this.orientSphere);
+      this.orientSphere.geometry.dispose();
+      (this.orientSphere.material as THREE.Material).dispose();
+      this.orientSphere = null;
+    }
+    if (survey && survey.scores.length > 0) {
+      const geometry = new THREE.IcosahedronGeometry(1, 5);
+      const positions = geometry.getAttribute('position');
+      const colors = new Float32Array(positions.count * 3);
+      const v = new THREE.Vector3();
+      const color = new THREE.Color();
+      const d = survey.downs;
+      // Colored by rank, so the best tenth is as green and the worst as red whatever
+      // the spread of the scores.
+      const order = [...survey.scores.keys()].sort((a, b) => survey.scores[a] - survey.scores[b]);
+      const rank = new Float32Array(order.length);
+      order.forEach((k, i) => (rank[k] = i / Math.max(1, order.length - 1)));
+      for (let i = 0; i < positions.count; i++) {
+        v.fromBufferAttribute(positions, i).normalize();
+        // The nearest directions surveyed, weighted by how near.
+        let sum = 0;
+        let weight = 0;
+        for (let k = 0; k < survey.scores.length; k++) {
+          const near = v.x * d[k * 3] + v.y * d[k * 3 + 1] + v.z * d[k * 3 + 2];
+          if (near < 0.97) continue;
+          const w = 1 / (1.0001 - near);
+          sum += w * rank[k];
+          weight += w;
+        }
+        rampColor(color, weight > 0 ? sum / weight : 0.5);
+        colors.set([color.r, color.g, color.b], i * 3);
+      }
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      this.orientSphere = new THREE.Mesh(
+        geometry,
+        new THREE.MeshBasicMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.6,
+          depthWrite: false,
+          // Only its far half, behind the model: clicks land on the color seen.
+          side: THREE.BackSide,
+        }),
+      );
+      this.orientSphere.renderOrder = 1;
+      this.scene.add(this.orientSphere);
+      this.placeOrientSphere(this.height);
+    }
+    this.requestRender();
+  }
+
+  /** Around the model's middle, turned as it is, a little larger than it. */
+  private placeOrientSphere(height: number) {
+    const sphere = this.orientSphere;
+    if (!sphere) return;
+    sphere.position.set(0, 0, height / 2);
+    sphere.quaternion.copy(this.rotation);
+    sphere.scale.setScalar(this.radius * 1.1);
+  }
+
+  /** Calls `pick` with the side of the model clicked on the sphere; null stops. */
+  setOrientPick(pick: ((down: [number, number, number]) => void) | null) {
+    this.orientPick = pick;
+  }
+
+  /** The side of the scaled model facing the plate now, as `setOrientSphere`'s directions are. */
+  get facingDown(): [number, number, number] {
+    const down = new THREE.Vector3(0, 0, -1).applyQuaternion(this.rotation.clone().invert());
+    return down.toArray() as [number, number, number];
+  }
+
+  private orientDown = (e: PointerEvent) => {
+    if (this.orientPick && e.button === 0 && !this.gizmo.axis) this.orientDownAt = { x: e.clientX, y: e.clientY };
+  };
+
+  private orientUp = (e: PointerEvent) => {
+    const down = this.orientDownAt;
+    this.orientDownAt = null;
+    const sphere = this.orientSphere;
+    // A drag turns the view; only a click picks.
+    if (!this.orientPick || !sphere || !down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const pointer = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    const caster = new THREE.Raycaster();
+    caster.setFromCamera(pointer, this.camera);
+    const hit = caster.intersectObject(sphere, false)[0];
+    if (!hit) return;
+    const side = sphere.worldToLocal(hit.point.clone()).normalize();
+    this.orientPick(side.toArray() as [number, number, number]);
+  };
+
+  /**
+   * Paints the Orient action's map on the model, a byte per triangle as
+   * `orient-map/...` gives it: how much it needs supports (0 to 200, green to red),
+   * `ORIENT_ISLAND` by an island, `ORIENT_CUP` inside a suction cup. Null clears it.
+   */
+  setOrientMap(marks: Uint8Array | null) {
+    const body = this.body;
+    if (!body) return;
+    const material = body.material as THREE.MeshStandardMaterial;
+    const triangles = body.geometry.getAttribute('position').count / 3;
+    if (marks && marks.length === triangles) {
+      const colors = new Float32Array(triangles * 9);
+      const color = new THREE.Color();
+      for (let t = 0; t < triangles; t++) {
+        const m = marks[t];
+        if (m === ORIENT_ISLAND) color.copy(ISLAND_COLOR);
+        else if (m === ORIENT_CUP) color.copy(CUP_COLOR);
+        else rampColor(color, m / 200);
+        for (let v = 0; v < 3; v++) colors.set([color.r, color.g, color.b], t * 9 + v * 3);
+      }
+      body.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      material.userData.color ??= material.color.getHex();
+      material.color.set(0xffffff);
+      material.vertexColors = true;
+      this.orientPainted = true;
+    } else if (this.orientPainted) {
+      body.geometry.deleteAttribute('color');
+      material.color.set(material.userData.color ?? 0x8fa1bd);
+      material.vertexColors = false;
+      this.orientPainted = false;
+      // Whatever the other actions want painted comes back.
+      this.paintSegments();
+    }
+    material.needsUpdate = true;
+    this.requestRender();
+  }
+
   private drillDown = (e: PointerEvent) => {
     // A press on a ring turns the model, even without moving.
     if (this.drill && e.button === 0 && !this.gizmo.axis) this.drillDownAt = { x: e.clientX, y: e.clientY };
@@ -1393,6 +1544,8 @@ export class ModelScene {
     this.setRepair(null);
     this.setRepaired(null);
     this.setHoles([]);
+    this.setOrientSphere(null);
+    this.setOrientMap(null);
     if (this.model) {
       this.scene.remove(this.model);
       for (const child of this.model.children as THREE.Mesh[]) disposeMesh(child);
@@ -1566,6 +1719,27 @@ function cavityColors(triangles: number, runs: Run[], selected: Set<number> | nu
     start += count;
   });
   return new THREE.BufferAttribute(colors, 3);
+}
+
+/** Marks of `orient-map/...` (as `omo_core::orient`): by an island, inside a suction cup. */
+export const ORIENT_ISLAND = 250;
+export const ORIENT_CUP = 251;
+const ISLAND_COLOR = new THREE.Color(0xff1f1f);
+const CUP_COLOR = new THREE.Color(0xa855f7);
+
+/** Green (0) through yellow and orange to red (1), as the impact map. */
+function rampColor(color: THREE.Color, t: number) {
+  const last = IMPACT_RAMP.length - 1;
+  const x = Math.min(1, Math.max(0, t)) * last;
+  const i = Math.min(last - 1, Math.floor(x));
+  color.copy(IMPACT_RAMP[i]).lerp(IMPACT_RAMP[i + 1], x - i);
+}
+
+/** The turn (degrees about X, Y and Z, in that order) that lays `down` of the scaled model on the plate. */
+export function turnFacingDown(down: [number, number, number]): [number, number, number] {
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(...down).normalize(), new THREE.Vector3(0, 0, -1));
+  const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+  return [e.x, e.y, e.z].map((r) => Math.round(THREE.MathUtils.radToDeg(r) * 10) / 10) as [number, number, number];
 }
 
 /** Dry walls, green: liquid runs off them; and the ramp of liquid from shallow to deepest. */
