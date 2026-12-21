@@ -17,6 +17,8 @@ export interface ViewerSettings {
   brushSize: number;
   /** Diameter of the drain holes drilled, in mm. */
   drillDiameter: number;
+  /** Walls thinner than this are marked too thin to print, in mm. */
+  minWall: number;
 }
 
 const KEY = 'omo.viewer';
@@ -27,6 +29,7 @@ export const HOLLOW_WALL = { min: 0.5, max: 10 };
 export const SEGMENT_SENSITIVITY = { min: 0, max: 100 };
 export const BRUSH_SIZE = { min: 0.5, max: 30 };
 export const DRILL_DIAMETER = { min: 0.5, max: 10 };
+export const MIN_WALL = { min: 0.1, max: 10 };
 
 const DEFAULTS: ViewerSettings = {
   layerHeight: 0.05,
@@ -37,6 +40,7 @@ const DEFAULTS: ViewerSettings = {
   segmentClean: false,
   brushSize: 3,
   drillDiameter: 2,
+  minWall: 0.8,
 };
 
 export function loadViewerSettings(): ViewerSettings {
@@ -51,6 +55,7 @@ export function loadViewerSettings(): ViewerSettings {
       segmentClean: saved?.segmentClean === true,
       brushSize: within(saved?.brushSize, BRUSH_SIZE) ?? DEFAULTS.brushSize,
       drillDiameter: within(saved?.drillDiameter, DRILL_DIAMETER) ?? DEFAULTS.drillDiameter,
+      minWall: within(saved?.minWall, MIN_WALL) ?? DEFAULTS.minWall,
     };
   } catch {
     return { ...DEFAULTS };

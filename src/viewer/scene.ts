@@ -89,6 +89,13 @@ export class ModelScene {
   private orientDownAt: { x: number; y: number } | null = null;
   /** The body wears the Orient action's map of supports, islands and cups. */
   private orientPainted = false;
+  /** The wall under each triangle (`thickness/...`), and whether its map is painted on the model. */
+  private walls: Float32Array | null = null;
+  private thicknessPainted = false;
+  /** Measuring: clicks put points on the surface, in the model's coordinates so they turn with it. */
+  private measure: { points: THREE.Vector3[]; onchange: (measure: Measure | null) => void } | null = null;
+  private measureDownAt: { x: number; y: number } | null = null;
+  private measureMarks: THREE.Group | null = null;
   /** The model as repaired for the view, shown in its place in the Repair action. */
   private repaired: THREE.Mesh | null = null;
   private showRepaired = false;
@@ -208,6 +215,8 @@ export class ModelScene {
     canvas.addEventListener('pointerleave', this.drillLeave);
     canvas.addEventListener('pointerdown', this.orientDown);
     canvas.addEventListener('pointerup', this.orientUp);
+    canvas.addEventListener('pointerdown', this.measureDown);
+    canvas.addEventListener('pointerup', this.measureUp);
 
     this.resize = new ResizeObserver(() => this.fitCanvas());
     this.resize.observe(canvas.parentElement ?? canvas);
@@ -295,6 +304,7 @@ export class ModelScene {
     this.model.quaternion.copy(this.pivot.quaternion);
     const centre = this.fileBox.getCenter(new THREE.Vector3()).multiply(this.scale).applyQuaternion(this.pivot.quaternion);
     this.model.position.copy(this.pivot.position).sub(centre);
+    this.placeMeasure();
     this.requestRender();
   }
 
@@ -362,6 +372,7 @@ export class ModelScene {
 
     this.height = size.z;
     this.placeOrientSphere(size.z);
+    this.placeMeasure();
     this.radius = Math.max(size.length() / 2, 1);
     // Only drawn where the model is, so it just has to cover it.
     this.cap.scale.setScalar(this.radius * 4);
@@ -945,8 +956,8 @@ export class ModelScene {
 
   private paintSegments() {
     const body = this.body;
-    // The Repair and Orient actions paint the body while they show; segments wait.
-    if (!body || this.repairPainted || this.orientPainted) return;
+    // The Repair, Orient and Thickness actions paint the body while they show; segments wait.
+    if (!body || this.repairPainted || this.orientPainted || this.thicknessPainted) return;
     const material = body.material as THREE.MeshStandardMaterial;
     const labels = this.segments;
     const triangles = body.geometry.getAttribute('position').count / 3;
@@ -1101,7 +1112,7 @@ export class ModelScene {
     this.controls.mouseButtons = brush
       ? { LEFT: -1 as THREE.MOUSE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
       : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
-    this.canvas.style.cursor = brush ? 'crosshair' : '';
+    this.canvas.style.cursor = brush || this.drill || this.measure ? 'crosshair' : '';
     if (!brush) {
       this.stroking = false;
       this.ring.visible = false;
@@ -1212,7 +1223,7 @@ export class ModelScene {
    */
   setDrill(drill: { diameter: number; depth: number; onhole: (hole: Hole) => void } | null) {
     this.drill = drill;
-    this.canvas.style.cursor = drill ? 'crosshair' : this.brush ? 'crosshair' : '';
+    this.canvas.style.cursor = drill || this.brush || this.measure ? 'crosshair' : '';
     if (!drill) {
       this.ring.visible = false;
       this.requestRender();
@@ -1275,7 +1286,8 @@ export class ModelScene {
   }
 
   private drillMove = (e: PointerEvent) => {
-    if (!this.drill) return;
+    // Measuring, a click does not drill: no ring.
+    if (!this.drill || this.measure) return;
     this.drillAt = { x: e.clientX, y: e.clientY };
     if (!this.drillFrame) {
       this.drillFrame = requestAnimationFrame(() => {
@@ -1364,7 +1376,7 @@ export class ModelScene {
   }
 
   private orientDown = (e: PointerEvent) => {
-    if (this.orientPick && e.button === 0 && !this.gizmo.axis) this.orientDownAt = { x: e.clientX, y: e.clientY };
+    if (this.orientPick && !this.measure && e.button === 0 && !this.gizmo.axis) this.orientDownAt = { x: e.clientX, y: e.clientY };
   };
 
   private orientUp = (e: PointerEvent) => {
@@ -1412,20 +1424,173 @@ export class ModelScene {
       material.vertexColors = true;
       this.orientPainted = true;
     } else if (this.orientPainted) {
-      body.geometry.deleteAttribute('color');
-      material.color.set(material.userData.color ?? 0x8fa1bd);
-      material.vertexColors = false;
       this.orientPainted = false;
       // Whatever the other actions want painted comes back.
-      this.paintSegments();
+      this.unpaint();
     }
     material.needsUpdate = true;
     this.requestRender();
   }
 
+  /**
+   * The wall under each triangle (`thickness/...`, in mm, NaN where unknown), painted
+   * on the model while `min` is given: red under `min`, orange to green up to three
+   * times it. Kept for the measure even while not painted; null forgets it.
+   */
+  setThicknessMap(walls: Float32Array | null, min: number | null) {
+    const body = this.body;
+    if (!body) return;
+    const material = body.material as THREE.MeshStandardMaterial;
+    const triangles = body.geometry.getAttribute('position').count / 3;
+    this.walls = walls && walls.length === triangles ? walls : null;
+    if (this.walls && min !== null) {
+      const colors = new Float32Array(triangles * 9);
+      const color = new THREE.Color();
+      for (let t = 0; t < triangles; t++) {
+        const w = this.walls[t];
+        if (Number.isNaN(w)) color.copy(DIMMED);
+        else if (w < min) color.copy(THIN_COLOR);
+        else rampColor(color, 0.75 * (1 - Math.min(1, (w - min) / (2 * min))));
+        for (let v = 0; v < 3; v++) colors.set([color.r, color.g, color.b], t * 9 + v * 3);
+      }
+      body.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      material.userData.color ??= material.color.getHex();
+      material.color.set(0xffffff);
+      material.vertexColors = true;
+      this.thicknessPainted = true;
+    } else if (this.thicknessPainted) {
+      this.thicknessPainted = false;
+      this.unpaint();
+    }
+    material.needsUpdate = true;
+    // The walls at the points measured may be known now.
+    if (this.measure) this.placeMeasure();
+    this.requestRender();
+  }
+
+  /** Takes a map off the model unless another one is painted on it, then segments come back. */
+  private unpaint() {
+    const body = this.body;
+    if (!body || this.orientPainted || this.thicknessPainted || this.repairPainted) return;
+    const material = body.material as THREE.MeshStandardMaterial;
+    body.geometry.deleteAttribute('color');
+    material.color.set(material.userData.color ?? 0x8fa1bd);
+    material.vertexColors = false;
+    material.needsUpdate = true;
+    this.paintSegments();
+  }
+
+  /** The wall around a point of the model (its coordinates), from the thickness map, if known. */
+  private wallAt(local: THREE.Vector3): number | null {
+    const body = this.body;
+    const walls = this.walls;
+    if (!body || !walls) return null;
+    const positions = body.geometry.getAttribute('position').array as Float32Array;
+    this.triangleGrid ??= new TriangleGrid(positions);
+    const near: number[] = [];
+    for (const radius of [0.3, 1.5]) {
+      this.triangleGrid.near(local.toArray() as [number, number, number], radius, this.scale.toArray() as [number, number, number], (t) => {
+        if (!Number.isNaN(walls[t])) near.push(walls[t]);
+      });
+      if (near.length > 0) break;
+    }
+    if (near.length === 0) return null;
+    near.sort((a, b) => a - b);
+    return near[Math.floor(near.length / 2)];
+  }
+
+  /**
+   * Measuring: a click on the model (not a drag) puts a point on its surface, a
+   * second one shows the distance between them, a third starts again. `onchange`
+   * hears the points (in mm, on the bed's axes), the distance and the wall at each
+   * point when the thickness map is known. Null stops and takes the points away.
+   */
+  setMeasure(onchange: ((measure: Measure | null) => void) | null) {
+    const was = this.measure;
+    this.measure = onchange ? { points: was?.points ?? [], onchange } : null;
+    this.canvas.style.cursor = onchange || this.drill || this.brush ? 'crosshair' : '';
+    if (!onchange) was?.onchange(null);
+    if (onchange) this.drillLeave();
+    this.placeMeasure();
+  }
+
+  /** Forgets the points measured, staying in measuring. */
+  clearMeasure() {
+    if (!this.measure) return;
+    this.measure.points = [];
+    this.placeMeasure();
+  }
+
+  private measureDown = (e: PointerEvent) => {
+    if (this.measure && e.button === 0 && !this.gizmo.axis) this.measureDownAt = { x: e.clientX, y: e.clientY };
+  };
+
+  private measureUp = (e: PointerEvent) => {
+    const down = this.measureDownAt;
+    this.measureDownAt = null;
+    const measure = this.measure;
+    // A drag turns the view; only a click measures.
+    if (!measure || !this.model || !down || e.button !== 0 || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+    const point = this.surfaceAt(e.clientX, e.clientY);
+    if (!point) return;
+    this.model.updateWorldMatrix(true, false);
+    if (measure.points.length >= 2) measure.points = [];
+    measure.points.push(this.model.worldToLocal(point));
+    this.placeMeasure();
+  };
+
+  /** Puts the marks of the measure where its points are now, and tells how far apart. */
+  private placeMeasure() {
+    if (this.measureMarks) {
+      this.scene.remove(this.measureMarks);
+      this.measureMarks.traverse((o) => {
+        if (o instanceof THREE.Mesh || o instanceof THREE.Line) {
+          o.geometry.dispose();
+          (o.material as THREE.Material).dispose();
+        }
+      });
+      this.measureMarks = null;
+    }
+    const measure = this.measure;
+    if (!measure || !this.model) {
+      this.requestRender();
+      return;
+    }
+    this.model.updateWorldMatrix(true, false);
+    const world = measure.points.map((p) => this.model!.localToWorld(p.clone()));
+    if (world.length > 0) {
+      const marks = new THREE.Group();
+      const dot = new THREE.SphereGeometry(this.radius * 0.012, 16, 12);
+      for (const p of world) {
+        const mark = new THREE.Mesh(dot, new THREE.MeshBasicMaterial({ color: MEASURE_COLOR, depthTest: false }));
+        mark.position.copy(p);
+        mark.renderOrder = 4;
+        marks.add(mark);
+      }
+      if (world.length === 2) {
+        const line = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(world),
+          new THREE.LineBasicMaterial({ color: MEASURE_COLOR, depthTest: false }),
+        );
+        line.renderOrder = 4;
+        marks.add(line);
+      }
+      this.measureMarks = marks;
+      this.scene.add(marks);
+    }
+    const [a, b] = world;
+    measure.onchange({
+      points: world.map((p) => p.toArray() as [number, number, number]),
+      distance: b ? a.distanceTo(b) : null,
+      delta: b ? (b.clone().sub(a).toArray().map(Math.abs) as [number, number, number]) : null,
+      walls: measure.points.map((p) => this.wallAt(p)),
+    });
+    this.requestRender();
+  }
+
   private drillDown = (e: PointerEvent) => {
     // A press on a ring turns the model, even without moving.
-    if (this.drill && e.button === 0 && !this.gizmo.axis) this.drillDownAt = { x: e.clientX, y: e.clientY };
+    if (this.drill && !this.measure && e.button === 0 && !this.gizmo.axis) this.drillDownAt = { x: e.clientX, y: e.clientY };
   };
 
   private drillUp = (e: PointerEvent) => {
@@ -1558,6 +1723,8 @@ export class ModelScene {
     this.setHoles([]);
     this.setOrientSphere(null);
     this.setOrientMap(null);
+    this.setThicknessMap(null, null);
+    if (this.measure) this.measure.points = [];
     if (this.model) {
       this.scene.remove(this.model);
       for (const child of this.model.children as THREE.Mesh[]) disposeMesh(child);
@@ -1737,6 +1904,17 @@ function cavityColors(triangles: number, runs: Run[], selected: Set<number> | nu
 export const ORIENT_ISLAND = 250;
 export const ORIENT_CUP = 251;
 const ISLAND_COLOR = new THREE.Color(0xff1f1f);
+/** Walls too thin to print, a deeper red than the ramp's. */
+const THIN_COLOR = new THREE.Color(0xd4002a);
+const MEASURE_COLOR = 0x22d3ee;
+
+/** What `setMeasure` reports: points in world mm, the distance and gaps per axis once two, the wall at each. */
+export interface Measure {
+  points: [number, number, number][];
+  distance: number | null;
+  delta: [number, number, number] | null;
+  walls: (number | null)[];
+}
 const CUP_COLOR = new THREE.Color(0xa855f7);
 
 /** Green (0) through yellow and orange to red (1), as the impact map. */

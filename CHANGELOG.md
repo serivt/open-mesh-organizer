@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Orient action (beta): rates every way to lay the model for resin printing (supports needed, islands, suction cups, flat area towards the plate, height). A sphere around the model shows each side green to red as it would do facing the plate, and a click lays that side down; the model is painted with what needs supports, its islands and its suction cups; the best three ways are listed to apply. The file is not changed.
 - Locks for the scale and the rotation, in the panel and as buttons on the scene under a shorter layer slider; a locked rotation hides the rings.
+- Thickness action: measures the wall under every part of the surface and paints walls too thin to print in red (the limit is editable, 0.8 mm by default), with the share of the surface that is too thin.
+- Ruler on the scene (M): click two points of the model for the distance between them and along each axis, and the wall under each once measured.
+- Undo and redo of the viewer's changes (scale, rotation, hollowing, filled cavities, holes, repair shown), on the scene or with ⌘Z / Shift+⌘Z.
 
 ### Fixed
 

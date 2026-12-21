@@ -113,6 +113,11 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     per piece), flat area towards the plate and height; on the model clustered into a
     128-cell grid. `survey` rates 512 directions (`orient/{id}/{sx}/{sy}/{sz}`, 8 `f32`
     each), `map` one and marks each triangle (`orient-map/...`, a byte each).
+  - `thickness.rs` the wall under each triangle (Thickness action): rays from its
+    middle into the model (the side a ray leaves through an odd number of crossings,
+    so winding does not matter), the median of a narrow cone of them, over a bounding
+    volume hierarchy. Served as `thickness/{id}/{sx}/{sy}/{sz}` (an `f32` per
+    triangle, NaN where no wall was found).
   - `render/` CPU rasterizer for thumbnails (orthographic, z-buffer, flat shading, SSAA).
   - `thumbs.rs` PNG cache keyed by BLAKE3 content hash, versioned by `RENDERER_VERSION`.
   - `images.rs` guide images of groups (`group_images`) and models (`file_images`):
@@ -133,10 +138,11 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     never slows down startup. The layer preview (`LayerSlider.svelte`, on the scene)
     only clips the model at a height and fills the section through stencil parity,
     which does not depend on winding; it is not slicing. Floating actions on the scene
-    (`ViewerTools.svelte`: Model, Repair, Hollow, Fill Cavity, Drill Holes, Segment,
+    (`ViewerTools.svelte`: Model, Repair, Thickness, Hollow, Fill Cavity, Drill Holes, Segment,
     Orient, and Save, which opens `SaveDialog.svelte`) pick what `ViewerPanel.svelte`
-    shows (locks for the scale and the turn sit in its headings and, as
-    `TransformLocks.svelte`, under the layer slider; a locked turn hides the rings): the scale, turn and hollowing previews (`ModelScene.setScale`,
+    shows (locks for the scale and the turn sit in its headings and in
+    `QuickTools.svelte` under the layer slider, with undo and redo of the viewer's
+    changes and the ruler, `setMeasure`; a locked turn hides the rings): the scale, turn and hollowing previews (`ModelScene.setScale`,
     `setRotation` with three's `TransformControls` rings in the Model, Drill Holes and
     Orient actions, resting
     the turned model on the bed from every vertex; `setHollow`,
@@ -159,7 +165,7 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     copy shown in the file's place with `setRepaired`, the Orient action's sphere
     around the model (`setOrientSphere`, colored by rank of `orient.ts`'s scores, its
     far half only; a click lays that side down, `turnFacingDown`) and map on it
-    (`setOrientMap`), the layer and the
+    (`setOrientMap`), the thickness map (`setThicknessMap`), the layer and the
     viewer settings (`src/lib/viewerSettings.ts`).
 
 ## Design rules worth knowing

@@ -14,9 +14,11 @@
     segmentUrl,
     segmentVolumesUrl,
     splitUrl,
+    thicknessUrl,
     thumbUrl,
   } from '../lib/api';
   import { displayName } from '../lib/format';
+  import { modKey } from '../lib/platform';
   import { groupColor, partColor } from '../lib/groups';
   import type {
     GroupInfo,
@@ -31,13 +33,13 @@
   } from '../lib/types';
   import { loadViewerSettings, saveViewerSettings } from '../lib/viewerSettings';
   import LayerSlider from './LayerSlider.svelte';
-  import TransformLocks from './TransformLocks.svelte';
+  import QuickTools from './QuickTools.svelte';
   import TagChips from './TagChips.svelte';
   import ViewerPanel from './ViewerPanel.svelte';
   import SaveDialog from './SaveDialog.svelte';
   import ViewerTools, { type Tool } from './ViewerTools.svelte';
   import { decode, loadMesh, type MeshData } from '../viewer/meshData';
-  import { MAX_CUT_HOLES, ModelScene, turnFacingDown, type Hole } from '../viewer/scene';
+  import { MAX_CUT_HOLES, ModelScene, turnFacingDown, type Hole, type Measure } from '../viewer/scene';
   import { rate, readSurvey, type OrientParts, type Survey } from '../viewer/orient';
   import type { PoolSpot } from '../viewer/pooling';
 
@@ -200,6 +202,60 @@
   });
   const hollowWall = $derived(settings.hollowWall);
 
+  /**
+   * The Thickness action: the wall under each triangle, measured on request at the
+   * scale of that moment (`for`); with the triangles ordered by wall and their area
+   * added up in that order, to tell quickly how much is under any thickness.
+   */
+  let thickness = $state.raw<{
+    walls: Float32Array;
+    order: Uint32Array;
+    area: Float64Array;
+    unknown: number;
+    for: string;
+  } | null>(null);
+  let thicknessBusy = $state(false);
+  let thicknessError = $state<string | null>(null);
+  const scaleKey = $derived(JSON.stringify(scale));
+  const thicknessResult = $derived.by(() => {
+    if (!thickness) return null;
+    const { walls, order, area } = thickness;
+    const total = area.length > 0 ? area[area.length - 1] : 0;
+    if (total <= 0) return { thin: 0, thinnest: null, unknown: thickness.unknown };
+    // Ordered by wall: the first `under` are thinner than the minimum.
+    let [lo, hi] = [0, order.length];
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (walls[order[mid]] < settings.minWall) lo = mid + 1;
+      else hi = mid;
+    }
+    const thin = lo > 0 ? area[lo - 1] / total : 0;
+    // The thinnest wall, leaving out specks: the first past a thousandth of the surface.
+    let at = 0;
+    while (at < order.length - 1 && area[at] < total * 0.001) at++;
+    return { thin, thinnest: walls[order[at]], unknown: thickness.unknown };
+  });
+
+  /** Measuring with the ruler, and what was measured. */
+  let measuring = $state(false);
+  let measured = $state.raw<Measure | null>(null);
+
+  /** The viewer's changes that undo and redo step through. */
+  interface Edit {
+    scale: number[];
+    rotation: [number, number, number];
+    hollowApplied: number | null;
+    filled: number[];
+    holes: Hole[];
+    holesCut: boolean;
+    repairedShown: boolean;
+  }
+  let undoStack = $state.raw<Edit[]>([]);
+  let redoStack = $state.raw<Edit[]>([]);
+  /** Cavities, holes and cut to bring back once the hollowing being worked out is ready. */
+  let pendingEdit: Edit | null = null;
+  const UNDO_LIMIT = 100;
+
   const group = $derived(current.group);
   const grouped = $derived(group !== null && parts.length > 1);
   // Parts are reloaded after an image change; `current` may be an older copy.
@@ -302,7 +358,9 @@
 
   /** Turns the model as the user asks, unless the rotation is locked. */
   function turnTo(degrees: [number, number, number]) {
-    if (!rotationLocked) rotation = degrees;
+    if (rotationLocked || degrees.every((d, i) => d === rotation[i])) return;
+    remember();
+    rotation = degrees;
   }
 
   // The rings to turn the model show in the Model, Drill Holes and Orient actions, once a
@@ -370,7 +428,11 @@
     const diameter = settings.drillDiameter;
     // Deep enough to reach a cavity through a wall, however it slants.
     const depth = Math.max(10, (hollowApplied ?? existing?.wall ?? 0) * 4);
-    untrack(() => scene)?.setDrill(on ? { diameter, depth, onhole: (hole) => (holes = [...holes, hole]) } : null);
+    untrack(() => scene)?.setDrill(on ? { diameter, depth, onhole: (hole) => {
+            remember();
+            holes = [...holes, hole];
+          },
+        } : null);
   });
 
   // Other walls: the pooling worked out no longer applies.
@@ -390,6 +452,7 @@
   function drillSpot(spot: PoolSpot) {
     const hole = scene?.holeTo(spot, settings.drillDiameter);
     if (!hole) return;
+    remember();
     holes = [...holes, hole];
     findPools();
   }
@@ -440,6 +503,138 @@
       .catch(() => {});
     return () => abort.abort();
   });
+
+  /** A length in mm, to a hundredth under 100 mm. */
+  const length = (v: number) => (v < 100 ? v.toFixed(2) : v.toFixed(1));
+
+  function snapshot(): Edit {
+    return { scale, rotation, hollowApplied, filled, holes, holesCut, repairedShown };
+  }
+
+  /** Keeps the changes as they are before the user changes them, to undo. */
+  function remember() {
+    undoStack = [...undoStack.slice(1 - UNDO_LIMIT), snapshot()];
+    redoStack = [];
+  }
+
+  /**
+   * Brings the changes back as `edit` has them. A new hollowing or scale works the
+   * hollowing out again, which starts without holes: those come back once it is ready.
+   */
+  function restore(edit: Edit) {
+    const reload = edit.hollowApplied !== hollowApplied || JSON.stringify(edit.scale) !== JSON.stringify(scale);
+    scale = edit.scale;
+    rotation = edit.rotation;
+    hollowApplied = edit.hollowApplied;
+    repairedShown = edit.repairedShown;
+    if (reload) {
+      pendingEdit = edit;
+    } else {
+      filled = edit.filled;
+      holes = edit.holes;
+      holesCut = edit.holesCut;
+    }
+  }
+
+  /** Puts back the cavities, holes and cut waiting for the hollowing, if any. */
+  function restorePending() {
+    const edit = pendingEdit;
+    pendingEdit = null;
+    if (!edit) return;
+    filled = edit.filled;
+    holes = edit.holes;
+    holesCut = edit.holesCut;
+  }
+
+  function undo() {
+    const edit = undoStack.at(-1);
+    if (!edit) return;
+    redoStack = [...redoStack, snapshot()];
+    undoStack = undoStack.slice(0, -1);
+    restore(edit);
+  }
+
+  function redo() {
+    const edit = redoStack.at(-1);
+    if (!edit) return;
+    undoStack = [...undoStack, snapshot()];
+    redoStack = redoStack.slice(0, -1);
+    restore(edit);
+  }
+
+  function measureWalls() {
+    const id = current.id;
+    const factors = scale;
+    const key = scaleKey;
+    const body = meshes[0];
+    if (!body) return;
+    thicknessBusy = true;
+    thicknessError = null;
+    fetch(thicknessUrl(id, factors))
+      .then(async (res) => {
+        if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+        const walls = new Float32Array(await res.arrayBuffer());
+        if (current.id !== id || walls.length !== body.triangles) return;
+        // Areas as scaled, the triangles ordered by wall; unknown walls left out.
+        const p = body.positions;
+        const [sx, sy, sz] = factors;
+        const known: number[] = [];
+        let unknown = 0;
+        const areas = new Float64Array(walls.length);
+        for (let t = 0; t < walls.length; t++) {
+          if (Number.isNaN(walls[t])) {
+            unknown++;
+            continue;
+          }
+          known.push(t);
+          const o = t * 9;
+          const [ax, ay, az] = [(p[o + 3] - p[o]) * sx, (p[o + 4] - p[o + 1]) * sy, (p[o + 5] - p[o + 2]) * sz];
+          const [bx, by, bz] = [(p[o + 6] - p[o]) * sx, (p[o + 7] - p[o + 1]) * sy, (p[o + 8] - p[o + 2]) * sz];
+          areas[t] = Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx) / 2;
+        }
+        const order = Uint32Array.from(known).sort((a, b) => walls[a] - walls[b]);
+        const area = new Float64Array(order.length);
+        let sum = 0;
+        order.forEach((t, i) => (area[i] = sum += areas[t]));
+        thickness = { walls, order, area, unknown, for: key };
+      })
+      .catch((e) => {
+        if (current.id === id) thicknessError = e instanceof Error ? e.message : String(e);
+      })
+      .finally(() => {
+        if (current.id === id) thicknessBusy = false;
+      });
+  }
+
+  // A new model, or another part: no walls measured yet, nothing measured, no history.
+  $effect(() => {
+    current;
+    thickness = null;
+    thicknessError = null;
+    measured = null;
+    undoStack = [];
+    redoStack = [];
+    pendingEdit = null;
+  });
+
+  // The thickness map shows in the Thickness action; the walls stay known for the ruler.
+  $effect(() => {
+    // Measured at another scale, the walls no longer hold.
+    const walls = thickness && thickness.for === scaleKey ? thickness.walls : null;
+    const min = tool === 'thickness' && !together ? settings.minWall : null;
+    untrack(() => scene)?.setThicknessMap(walls, min);
+  });
+
+  $effect(() => {
+    const on = measuring && !loading && !error && meshes.length > 0;
+    untrack(() => scene)?.setMeasure(on ? (m) => (measured = m) : null);
+  });
+
+  function setMeasuring(on: boolean) {
+    measuring = on;
+    // The brush would paint where the ruler clicks.
+    if (on) painting = false;
+  }
 
   function analyzeOrientations() {
     const id = current.id;
@@ -713,7 +908,7 @@
   });
 
   /** Volumes of the painted parts are being measured again; newer strokes cancel older ones. */
-  let measuring: AbortController | null = null;
+  let volumesRequest: AbortController | null = null;
 
   /** After a stroke: count the triangles of each part, and measure their volumes again in Rust. */
   function strokeDone() {
@@ -730,9 +925,9 @@
       triangles: triangles[i],
     }));
     segmentResult = { parts };
-    measuring?.abort();
+    volumesRequest?.abort();
     const abort = new AbortController();
-    measuring = abort;
+    volumesRequest = abort;
     // A simple request (plain text), so the page does not ask the protocol first.
     fetch(segmentVolumesUrl(current.id), {
       method: 'POST',
@@ -780,6 +975,7 @@
       const shown = known !== null && known.cavities.length > 0 && !together && !loading && !error;
       if (!shown) {
         untrack(() => scene)?.setHollow(null);
+        restorePending();
         return;
       }
       // Already hollow: its own cavity walls stand for the hollowing.
@@ -803,6 +999,7 @@
       };
       filled = [];
       holesCut = false;
+      restorePending();
       return;
     }
     untrack(() => scene)?.setExistingCavities(null);
@@ -830,12 +1027,14 @@
         // Holes went to the cavities of the last hollowing.
         holes = [];
         holesCut = false;
+        restorePending();
         if (sweepNext && cavity > 0) sweep();
         sweepNext = false;
       })
       .catch((e) => {
         if (abort.signal.aborted) return;
         hollowError = e instanceof Error ? e.message : String(e);
+        pendingEdit = null;
         sweepNext = false;
       })
       .finally(() => {
@@ -1033,11 +1232,22 @@
       else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') zoomStep(e.key === 'ArrowRight' ? 1 : -1);
       return;
     }
-    if (e.key === 'Escape' || e.key === ' ') {
+    if ((e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z' || e.key === 'y')) {
+      e.preventDefault();
+      if (e.key === 'y' || e.shiftKey) redo();
+      else undo();
+      return;
+    }
+    if (e.key === 'Escape' && measuring) {
+      e.preventDefault();
+      setMeasuring(false);
+    } else if (e.key === 'Escape' || e.key === ' ') {
       e.preventDefault();
       onclose();
     } else if (e.key === 'f' || e.key === 'F') {
       scene?.frame();
+    } else if ((e.key === 'm' || e.key === 'M') && !together) {
+      setMeasuring(!measuring);
     } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       e.preventDefault();
       step(e.key === 'ArrowRight' ? 1 : -1);
@@ -1104,12 +1314,45 @@
         <div class="center error">{error}</div>
       {/if}
       <LayerSlider {layer} count={loading || error ? 0 : layerCount} onlayer={setLayer} />
-      <TransformLocks
+      <QuickTools
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        onundo={undo}
+        onredo={redo}
+        {measuring}
+        onmeasure={setMeasuring}
         {scaleLocked}
         {rotationLocked}
         onscalelock={(locked) => (scaleLocked = locked)}
         onrotationlock={(locked) => (rotationLocked = locked)}
       />
+      {#if measuring && !loading && !error}
+        {@const walls = measured?.walls.filter((w) => w !== null) ?? []}
+        <div class="measure" role="status">
+          {#if measured?.distance != null && measured.delta}
+            <b>{length(measured.distance)} mm</b>
+            <span class="axes">
+              <span style:color="#e5534b">X</span>
+              {length(measured.delta[0])}
+              <span style:color="#5bb86a">Y</span>
+              {length(measured.delta[1])}
+              <span style:color="#5a8ee0">Z</span>
+              {length(measured.delta[2])}
+            </span>
+          {:else}
+            <span>{measured?.points.length === 1 ? 'Click a second point' : 'Click two points on the model'}</span>
+          {/if}
+          {#if walls.length > 0}
+            <span class="axes" title="Wall under each point, from the Thickness action"
+              >Wall {walls.map((w) => `${length(w!)} mm`).join(' · ')}</span
+            >
+          {/if}
+          {#if (measured?.points.length ?? 0) > 0}
+            <button onclick={() => scene?.clearMeasure()} title="Take the points away">Clear</button>
+          {/if}
+          <button onclick={() => setMeasuring(false)} title="Stop measuring (Esc)">Done</button>
+        </div>
+      {/if}
       <ViewerTools
         tool={together ? 'model' : tool}
         canHollow={!together}
@@ -1124,7 +1367,9 @@
       {scale}
       {uniform}
       onscale={(next) => {
-        if (!scaleLocked) scale = next;
+        if (scaleLocked || next.every((f, i) => f === scale[i])) return;
+        remember();
+        scale = next;
       }}
       {rotation}
       onrotation={turnTo}
@@ -1146,15 +1391,23 @@
       {showCavities}
       oncavities={(on) => (showCavities = on)}
       {filled}
-      onfill={(indices) => (filled = [...filled, ...indices])}
+      onfill={(indices) => {
+        remember();
+        filled = [...filled, ...indices];
+      }}
       onselect={(indices) => (selected = indices)}
-      onunfill={() => (filled = [])}
+      onunfill={() => {
+        remember();
+        filled = [];
+      }}
       onhollowwall={(value) => (settings = { ...settings, hollowWall: value })}
       onapply={() => {
+        remember();
         sweepNext = true;
         hollowApplied = hollowWall;
       }}
       onremove={() => {
+        remember();
         hollowApplied = null;
         showCavities = true;
         filled = [];
@@ -1192,25 +1445,40 @@
       onorientsphere={(on) => (showOrientSphere = on)}
       onorientmap={(on) => (showOrientMap = on)}
       onrepaircheck={() => (repairWanted = true)}
+      {thicknessBusy}
+      {thicknessError}
+      {thicknessResult}
+      thicknessStale={thickness !== null && thickness.for !== scaleKey}
+      minWall={settings.minWall}
+      onminwall={(value) => (settings = { ...settings, minWall: value })}
+      onthicknesscheck={measureWalls}
       {repairFix}
       {repairFixBusy}
       {repairFixError}
       {repairedShown}
       onrepairfix={() => (repairFixWanted = true)}
-      onrepairedshown={(shown) => (repairedShown = shown)}
+      onrepairedshown={(shown) => {
+        remember();
+        repairedShown = shown;
+      }}
       {holes}
       drillDiameter={settings.drillDiameter}
       ondrilldiameter={(value) => (settings = { ...settings, drillDiameter: value })}
       onremovehole={(index) => {
+        remember();
         holes = holes.filter((_, i) => i !== index);
         pointedHole = null;
       }}
       onclearholes={() => {
+        remember();
         holes = [];
         holesCut = false;
       }}
       {holesCut}
-      onholescut={(cut) => (holesCut = cut)}
+      onholescut={(cut) => {
+        remember();
+        holesCut = cut;
+      }}
       onholehighlight={(index) => (pointedHole = index)}
       poolDeepest={pooling?.deepest ?? null}
       poolStale={pooling !== null && pooling.for !== poolingFor}
@@ -1389,7 +1657,7 @@
       </label>
     {/if}
     <span class="hint">
-      Drag to rotate · Scroll to zoom · Right-drag to pan · F to frame · ↑/↓ layers{parts.length > 1
+      Drag to rotate · Scroll to zoom · Right-drag to pan · F to frame · ↑/↓ layers · M measure · {modKey}Z undo{parts.length > 1
         ? ' · ←/→ parts · A all parts'
         : ''}{hasSupports ? ' · S supports' : ''}
     </span>
@@ -1467,6 +1735,39 @@
     display: block;
     width: 100%;
     height: 100%;
+  }
+
+  .measure {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: calc(100% - 140px);
+    padding: 6px 6px 6px 12px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--panel) 80%, transparent);
+    border: 1px solid color-mix(in srgb, #22d3ee 60%, transparent);
+    backdrop-filter: blur(6px);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .measure b {
+    font-size: 14px;
+    color: #22d3ee;
+  }
+
+  .measure .axes {
+    color: var(--muted);
+  }
+
+  .measure button {
+    padding: 2px 8px;
+    font-size: 11px;
   }
 
   .center {

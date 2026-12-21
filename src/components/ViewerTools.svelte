@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type Tool = 'model' | 'repair' | 'hollow' | 'fill' | 'drill' | 'segment' | 'orient';
+  export type Tool = 'model' | 'repair' | 'thickness' | 'hollow' | 'fill' | 'drill' | 'segment' | 'orient';
 </script>
 
 <script lang="ts">
@@ -46,6 +46,18 @@
       />
     </svg>
     <span>Repair</span>
+  </button>
+  <button
+    class:active={tool === 'thickness'}
+    onclick={() => ontool('thickness')}
+    disabled={!canHollow}
+    aria-pressed={tool === 'thickness'}
+    title={canHollow ? 'Find walls too thin to print' : 'Show a single part to measure its walls'}
+  >
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <path d="M5 4v16M19 4v16M8 12h8M10.5 9.5L8 12l2.5 2.5M13.5 9.5L16 12l-2.5 2.5" />
+    </svg>
+    <span>Thickness</span>
   </button>
   <button
     class:active={tool === 'hollow'}

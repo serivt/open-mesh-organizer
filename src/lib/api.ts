@@ -122,6 +122,8 @@ export const cavitiesUrl = (id: number) => `${PROTOCOL_BASE}cavities/${id}`;
 export const orientUrl = (id: number, [sx, sy, sz]: number[]) => `${PROTOCOL_BASE}orient/${id}/${sx}/${sy}/${sz}`;
 export const orientMapUrl = (id: number, [sx, sy, sz]: number[], [dx, dy, dz]: number[]) =>
   `${PROTOCOL_BASE}orient-map/${id}/${sx}/${sy}/${sz}/${dx}/${dy}/${dz}`;
+export const thicknessUrl = (id: number, [sx, sy, sz]: number[]) =>
+  `${PROTOCOL_BASE}thickness/${id}/${sx}/${sy}/${sz}`;
 export const repairFixUrl = (id: number) => `${PROTOCOL_BASE}repair-fix/${id}`;
 export const segmentUrl = (id: number, { sensitivity, creases, clean }: SegmentSettings) =>
   `${PROTOCOL_BASE}segment/${id}/${sensitivity}/${creases ? 'creases' : 'thickness'}/${clean ? 'clean' : 'loose'}`;

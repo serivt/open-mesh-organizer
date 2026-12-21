@@ -2,7 +2,15 @@
   // Viewer side panel with the settings of the action picked on the scene: the
   // model's scale and layer, or its hollowing. The layer slider itself sits on the
   // scene. Scaling and hollowing only change the view: the file is never touched.
-  import { BRUSH_SIZE, DRILL_DIAMETER, HOLLOW_WALL, LAYER_HEIGHT, PANEL_WIDTH, SEGMENT_SENSITIVITY } from '../lib/viewerSettings';
+  import {
+    BRUSH_SIZE,
+    DRILL_DIAMETER,
+    HOLLOW_WALL,
+    LAYER_HEIGHT,
+    MIN_WALL,
+    PANEL_WIDTH,
+    SEGMENT_SENSITIVITY,
+  } from '../lib/viewerSettings';
   import type { HollowResult, RepairFix, RepairResult, SegmentResult, SegmentSettings } from '../lib/types';
   import { cavityColor, MAX_CUT_HOLES, segmentColor, type Hole } from '../viewer/scene';
   import type { PoolSpot } from '../viewer/pooling';
@@ -132,6 +140,16 @@
     onorientsphere: (on: boolean) => void;
     onorientmap: (on: boolean) => void;
     onrepaircheck: () => void;
+    /** The Thickness action: the walls measured, how thin is too thin, and what it comes to. */
+    thicknessBusy: boolean;
+    thicknessError: string | null;
+    /** Share of the surface on walls under `minWall`, and the thinnest wall, in mm; null until measured. */
+    thicknessResult: { thin: number; thinnest: number | null; unknown: number } | null;
+    /** The model was scaled since the walls were measured. */
+    thicknessStale: boolean;
+    minWall: number;
+    onminwall: (value: number) => void;
+    onthicknesscheck: () => void;
     /** The model repaired for the view, while worked out and once done, and whether it shows. */
     repairFix: RepairFix | null;
     repairFixBusy: boolean;
@@ -253,6 +271,13 @@
     onorientsphere,
     onorientmap,
     onrepaircheck,
+    thicknessBusy,
+    thicknessError,
+    thicknessResult,
+    thicknessStale,
+    minWall,
+    onminwall,
+    onthicknesscheck,
     repairFix,
     repairFixBusy,
     repairFixError,
@@ -430,6 +455,14 @@
       : drillDiameter;
     input.value = String(clamped);
     if (clamped !== drillDiameter) ondrilldiameter(clamped);
+  }
+
+  function setMinWall(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const value = Number(input.value);
+    const clamped = Number.isFinite(value) ? Math.min(MIN_WALL.max, Math.max(MIN_WALL.min, value)) : minWall;
+    input.value = String(clamped);
+    if (clamped !== minWall) onminwall(clamped);
   }
 
   function toggleChecked(index: number, on: boolean) {
@@ -683,6 +716,62 @@
             <span class="unit">mm</span>
           </span>
         </label>
+      </section>
+    {:else if tool === 'thickness'}
+      <section>
+        <h4>Wall thickness</h4>
+        <p class="note">Finds walls too thin to print in resin: they break off or never form.</p>
+        <label class="row" title="Walls thinner than this are marked in red; resin guides ask for 0.6 to 1 mm">
+          <span>Thinnest wall</span>
+          <span class="value">
+            <input
+              type="number"
+              min={MIN_WALL.min}
+              max={MIN_WALL.max}
+              step="0.1"
+              value={minWall}
+              onchange={setMinWall}
+            />
+            <span class="unit">mm</span>
+          </span>
+        </label>
+        <button
+          class="primary"
+          onclick={onthicknesscheck}
+          disabled={thicknessBusy}
+          title="Measure the wall under every part of the surface"
+        >
+          {thicknessBusy ? 'Measuring…' : thicknessResult && !thicknessStale ? 'Measure again' : 'Measure'}
+        </button>
+        {#if thicknessError}
+          <p class="note error">{thicknessError}</p>
+        {:else if thicknessResult}
+          {#if thicknessStale}
+            <p class="note warn">The model was scaled since: measure again.</p>
+          {/if}
+          <dl>
+            <dt title="Share of the surface on walls thinner than {mm(minWall)} mm">Too thin</dt>
+            <dd class:warn={thicknessResult.thin > 0}>
+              {thicknessResult.thin > 0 && thicknessResult.thin < 0.001
+                ? '< 0.1'
+                : (thicknessResult.thin * 100).toFixed(1)}% of the surface
+            </dd>
+            <dt>Thinnest</dt>
+            <dd class:warn={thicknessResult.thinnest !== null && thicknessResult.thinnest < minWall}>
+              {thicknessResult.thinnest === null ? '–' : `${mm(thicknessResult.thinnest)} mm`}
+            </dd>
+          </dl>
+          <div class="ramp" aria-hidden="true"></div>
+          <div class="ramp-labels">
+            <span>&lt; {mm(minWall)}</span>
+            <span>{mm(minWall * 3)} mm +</span>
+          </div>
+          <p class="note">
+            Red is too thin, then orange to green as walls get thicker{thicknessResult.unknown > 0
+              ? '; grey where no wall was found (open surface)'
+              : ''}. Measure points on it with the ruler on the scene.
+          </p>
+        {/if}
       </section>
     {:else if tool === 'repair'}
       <section>
@@ -1683,6 +1772,19 @@
     padding: 8px;
     border: 1px dashed var(--border);
     border-radius: 6px;
+  }
+
+  .ramp {
+    height: 8px;
+    border-radius: 4px;
+    background: linear-gradient(to right, #d4002a 0 12%, #ff8c1a 12%, #ffd60a, #b8e04a, #2fbf71);
+  }
+
+  .ramp-labels {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
   }
 
   .swatch {
