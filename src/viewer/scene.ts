@@ -379,9 +379,20 @@ export class ModelScene {
     this.clip.constant = on ? z : OFF;
     this.cap.visible = on;
     if (on) this.cap.position.z = z;
-    // The section passes cost a second draw of the model, so only while cutting.
-    for (const mesh of this.model?.children ?? []) for (const pass of mesh.children) pass.visible = on;
+    this.showSections();
     this.requestRender();
+  }
+
+  /**
+   * The section passes cost a second draw of the model, so they run only while
+   * cutting. Walls of cavities the model already has are in the model itself: drawn
+   * again as the hollowing they would cross the section twice and fill the cavities.
+   */
+  private showSections() {
+    for (const mesh of this.model?.children ?? []) {
+      const twice = mesh === this.hollow && this.existing !== null;
+      for (const pass of mesh.children) pass.visible = this.cap.visible && !twice;
+    }
   }
 
   /**
@@ -501,6 +512,7 @@ export class ModelScene {
   setExistingCavities(runs: { start: number; count: number }[] | null) {
     this.existing = runs;
     this.foldFilledWalls();
+    this.showSections();
   }
 
   /** Folds each filled cavity's wall of the model into a point; the rest as loaded. */
@@ -535,8 +547,8 @@ export class ModelScene {
       // Other cavities, other walls: the pooling no longer matches.
       this.pooling = null;
       this.hollow.geometry.setAttribute('color', cavityColors(kept.data.triangles, kept.runs, this.selected));
-      for (const pass of this.hollow.children) pass.visible = this.cap.visible;
       this.model.add(this.hollow);
+      this.showSections();
     }
     this.setCavitiesVisible(this.xray);
   }
