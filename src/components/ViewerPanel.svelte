@@ -471,6 +471,10 @@
 
   const z = $derived(layer === null ? height : Math.min(layer * layerHeight, height));
   const scaled = $derived(scale.some((f) => f !== 1));
+  /** Largest side of the model as scaled, in mm. */
+  const largest = $derived(size ? Math.max(...size.map((s, i) => s * scale[i])) : null);
+  /** Under this many mm across, a model was most likely saved in other units. */
+  const TINY = 10;
 
   /** Reads a number field; puts the shown value back when it is not a positive number. */
   function read(e: Event, shown: string): number | null {
@@ -719,8 +723,17 @@
       </section>
     {:else if tool === 'thickness'}
       <section>
-        <h4>Wall thickness</h4>
-        <p class="note">Finds walls too thin to print in resin: they break off or never form.</p>
+        <h4>Thickness</h4>
+        <p class="note">
+          How thick the model is under each point: the whole part where it is solid (an arm, a finger), the wall where
+          it is hollow. Too thin, it breaks off or never forms in resin.
+        </p>
+        {#if largest !== null && largest < TINY}
+          <p class="note warn">
+            The model is only {mm(largest)} mm across, so everything in it is thin. It was likely saved without units
+            (as ZBrush and Blender do): scale it to its print size in Model, then measure.
+          </p>
+        {/if}
         <label class="row" title="Walls thinner than this are marked in red; resin guides ask for 0.6 to 1 mm">
           <span>Thinnest wall</span>
           <span class="value">
