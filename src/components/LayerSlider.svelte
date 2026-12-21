@@ -76,10 +76,11 @@
 {/if}
 
 <style>
+  /* The top half of the right edge; the locks sit in the bottom half. */
   .track {
     position: absolute;
     top: 28px;
-    bottom: 28px;
+    bottom: 50%;
     right: 14px;
     width: 24px;
     cursor: ns-resize;

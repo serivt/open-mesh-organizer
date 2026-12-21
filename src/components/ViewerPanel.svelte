@@ -8,6 +8,7 @@
   import type { PoolSpot } from '../viewer/pooling';
   import { bestOf, better, type OrientParts, type Survey } from '../viewer/orient';
   import type { Tool } from './ViewerTools.svelte';
+  import LockIcon from './LockIcon.svelte';
 
   interface Props {
     tool: Tool;
@@ -22,6 +23,11 @@
     /** Turn in degrees about X, Y and Z, applied in that order. */
     rotation: [number, number, number];
     onrotation: (degrees: [number, number, number]) => void;
+    /** Locks keep the scale or the turn from changing until unlocked. */
+    scaleLocked: boolean;
+    rotationLocked: boolean;
+    onscalelock: (locked: boolean) => void;
+    onrotationlock: (locked: boolean) => void;
     /** Height of the model above the bed, in mm; 0 while nothing is shown. */
     height: number;
     layerHeight: number;
@@ -171,6 +177,10 @@
     onuniform,
     rotation,
     onrotation,
+    scaleLocked,
+    rotationLocked,
+    onscalelock,
+    onrotationlock,
     height,
     layerHeight,
     layer,
@@ -510,30 +520,58 @@
   const ml = (v: number) => (v < 100_000 ? (v / 1000).toFixed(1) : Math.round(v / 1000).toLocaleString());
 </script>
 
+{#snippet lock(locked: boolean, onlock: (locked: boolean) => void, what: string)}
+  <button
+    class="lock"
+    class:on={locked}
+    onclick={() => onlock(!locked)}
+    aria-pressed={locked}
+    title={locked ? `The ${what} is locked: click to unlock` : `Lock the ${what}`}
+  >
+    <LockIcon {locked} size={14} />
+  </button>
+{/snippet}
+
 {#snippet rotationSection()}
   <section>
     <div class="heading">
       <h4>Rotation</h4>
-      {#if rotation.some((d) => d !== 0)}
-        <button class="reset" onclick={() => onrotation([0, 0, 0])} title="Back to how the file lies">Reset</button>
-      {/if}
+      <span class="actions">
+        {#if rotation.some((d) => d !== 0) && !rotationLocked}
+          <button class="reset" onclick={() => onrotation([0, 0, 0])} title="Back to how the file lies">Reset</button>
+        {/if}
+        {@render lock(rotationLocked, onrotationlock, 'rotation')}
+      </span>
     </div>
     <div class="rotation">
       {#each AXES as axis, i (axis.name)}
         <b class="axis" style:color={axis.color}>{axis.name}</b>
-        <button class="step" onclick={() => turn(i, rotation[i] - 90)} title="Turn -90° about {axis.name}">−90</button>
+        <button
+          class="step"
+          onclick={() => turn(i, rotation[i] - 90)}
+          disabled={rotationLocked}
+          title="Turn -90° about {axis.name}">−90</button
+        >
         <input
           type="number"
           step="1"
           value={rotation[i]}
+          disabled={rotationLocked}
           onchange={(e) => setAngle(i, e)}
           aria-label="{axis.name} angle in degrees"
         />
         <span class="unit">°</span>
-        <button class="step" onclick={() => turn(i, rotation[i] + 90)} title="Turn +90° about {axis.name}">+90</button>
+        <button
+          class="step"
+          onclick={() => turn(i, rotation[i] + 90)}
+          disabled={rotationLocked}
+          title="Turn +90° about {axis.name}">+90</button
+        >
       {/each}
     </div>
-    <p class="note">Or drag a ring on the model to turn it about that axis.</p>
+    <p class="note">
+      {rotationLocked ? 'Locked: unlock to turn the model.' : 'Or drag a ring on the model to turn it about that axis.'}
+    </p>
   </section>
 {/snippet}
 
@@ -557,9 +595,12 @@
       <section>
         <div class="heading">
           <h4>Scale</h4>
-          {#if scaled}
-            <button class="reset" onclick={() => onscale([1, 1, 1])} title="Back to the file's size">Reset</button>
-          {/if}
+          <span class="actions">
+            {#if scaled && !scaleLocked}
+              <button class="reset" onclick={() => onscale([1, 1, 1])} title="Back to the file's size">Reset</button>
+            {/if}
+            {@render lock(scaleLocked, onscalelock, 'scale')}
+          </span>
         </div>
         <div class="scale">
           <span></span>
@@ -574,7 +615,7 @@
               step="0.1"
               data-kind="size"
               value={size ? mm(size[i] * scale[i]) : ''}
-              disabled={!size}
+              disabled={!size || scaleLocked}
               onchange={(e) => setSize(i, e)}
               aria-label="{axis.name} size in mm"
             />
@@ -585,7 +626,7 @@
               step="1"
               data-kind="ratio"
               value={pct(scale[i])}
-              disabled={!size}
+              disabled={!size || scaleLocked}
               onchange={(e) => setPercent(i, e)}
               aria-label="{axis.name} ratio in percent"
             />
@@ -594,6 +635,7 @@
                 class="link"
                 class:on={uniform}
                 onclick={toggleUniform}
+                disabled={scaleLocked}
                 aria-pressed={uniform}
                 title={uniform ? 'Proportions kept: every axis scales together' : 'Each axis scales on its own'}
               >
@@ -612,7 +654,9 @@
             {/if}
           {/each}
         </div>
-        <p class="note">Only the view changes; the file stays as it is.</p>
+        <p class="note">
+          {scaleLocked ? 'Locked: unlock to scale the model.' : 'Only the view changes; the file stays as it is.'}
+        </p>
       </section>
 
       {@render rotationSection()}
@@ -1300,7 +1344,12 @@
                   Option {rank + 1}
                 </span>
                 <span class="amount">{Math.round(p.overhang * 100)}% · {p.islands} isl.</span>
-                <button class="solo" onclick={() => onorientapply(down(orientSurvey, i))} title="Lay the model this way">
+                <button
+                  class="solo"
+                  onclick={() => onorientapply(down(orientSurvey, i))}
+                  disabled={rotationLocked}
+                  title={rotationLocked ? 'Unlock the rotation to lay the model this way' : 'Lay the model this way'}
+                >
                   Apply
                 </button>
               </li>
@@ -1455,6 +1504,24 @@
   .reset {
     padding: 0 6px;
     font-size: 11px;
+  }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .lock {
+    display: flex;
+    padding: 1px 3px;
+    border-color: transparent;
+    background: none;
+    color: var(--muted);
+  }
+
+  .lock.on {
+    color: var(--accent);
   }
 
   .scale {

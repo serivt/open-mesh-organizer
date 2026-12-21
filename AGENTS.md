@@ -135,7 +135,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     which does not depend on winding; it is not slicing. Floating actions on the scene
     (`ViewerTools.svelte`: Model, Repair, Hollow, Fill Cavity, Drill Holes, Segment,
     Orient, and Save, which opens `SaveDialog.svelte`) pick what `ViewerPanel.svelte`
-    shows: the scale, turn and hollowing previews (`ModelScene.setScale`,
+    shows (locks for the scale and the turn sit in its headings and, as
+    `TransformLocks.svelte`, under the layer slider; a locked turn hides the rings): the scale, turn and hollowing previews (`ModelScene.setScale`,
     `setRotation` with three's `TransformControls` rings in the Model, Drill Holes and
     Orient actions, resting
     the turned model on the bed from every vertex; `setHollow`,

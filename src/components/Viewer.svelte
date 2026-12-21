@@ -31,6 +31,7 @@
   } from '../lib/types';
   import { loadViewerSettings, saveViewerSettings } from '../lib/viewerSettings';
   import LayerSlider from './LayerSlider.svelte';
+  import TransformLocks from './TransformLocks.svelte';
   import TagChips from './TagChips.svelte';
   import ViewerPanel from './ViewerPanel.svelte';
   import SaveDialog from './SaveDialog.svelte';
@@ -89,6 +90,9 @@
   let uniform = $state(true);
   /** Turn of the model on screen, in degrees about X, Y and Z; the file is never changed. */
   let rotation = $state.raw<[number, number, number]>([0, 0, 0]);
+  /** Locks keep the user from scaling or turning the model until unlocked, from one model to the next. */
+  let scaleLocked = $state(false);
+  let rotationLocked = $state(false);
   /** Action picked on the scene; the side panel shows its settings. */
   let tool = $state<Tool>('model');
   /** Wall thickness of the hollowing preview applied, or null while solid; the file is never changed. */
@@ -224,7 +228,7 @@
     scene = new ModelScene(canvas);
     scene.onHeight = (height) => (modelHeight = height);
     // The rings on the model turned it by hand.
-    scene.onRotate = (degrees) => (rotation = degrees);
+    scene.onRotate = turnTo;
     return () => {
       stopSweep();
       scene?.dispose();
@@ -296,10 +300,21 @@
     untrack(() => scene)?.setRotation(degrees);
   });
 
-  // The rings to turn the model show in the Model and Drill Holes actions, once a single model is on screen.
+  /** Turns the model as the user asks, unless the rotation is locked. */
+  function turnTo(degrees: [number, number, number]) {
+    if (!rotationLocked) rotation = degrees;
+  }
+
+  // The rings to turn the model show in the Model, Drill Holes and Orient actions, once a
+  // single model is on screen and the rotation is not locked.
   $effect(() => {
     const on =
-      (tool === 'model' || tool === 'drill' || tool === 'orient') && !together && !loading && !error && meshes.length > 0;
+      (tool === 'model' || tool === 'drill' || tool === 'orient') &&
+      !rotationLocked &&
+      !together &&
+      !loading &&
+      !error &&
+      meshes.length > 0;
     untrack(() => scene)?.setRotationGizmo(on);
   });
 
@@ -459,7 +474,7 @@
     const on = tool === 'orient' && !together && showOrientSphere ? orientSurvey : null;
     untrack(() => scene)?.setOrientSphere(on);
     untrack(() => scene)?.setOrientPick(
-      tool === 'orient' && orientSurvey ? (down) => (rotation = turnFacingDown(down)) : null,
+      tool === 'orient' && orientSurvey && !rotationLocked ? (down) => turnTo(turnFacingDown(down)) : null,
     );
   });
 
@@ -1087,6 +1102,12 @@
         <div class="center error">{error}</div>
       {/if}
       <LayerSlider {layer} count={loading || error ? 0 : layerCount} onlayer={setLayer} />
+      <TransformLocks
+        {scaleLocked}
+        {rotationLocked}
+        onscalelock={(locked) => (scaleLocked = locked)}
+        onrotationlock={(locked) => (rotationLocked = locked)}
+      />
       <ViewerTools
         tool={together ? 'model' : tool}
         canHollow={!together}
@@ -1100,9 +1121,15 @@
       {size}
       {scale}
       {uniform}
-      onscale={(next) => (scale = next)}
+      onscale={(next) => {
+        if (!scaleLocked) scale = next;
+      }}
       {rotation}
-      onrotation={(next) => (rotation = next)}
+      onrotation={turnTo}
+      {scaleLocked}
+      {rotationLocked}
+      onscalelock={(locked) => (scaleLocked = locked)}
+      onrotationlock={(locked) => (rotationLocked = locked)}
       onuniform={(next) => (uniform = next)}
       height={modelHeight}
       layerHeight={settings.layerHeight}
@@ -1159,7 +1186,7 @@
       {showOrientSphere}
       {showOrientMap}
       onorientanalyze={analyzeOrientations}
-      onorientapply={(down) => (rotation = turnFacingDown(down))}
+      onorientapply={(down) => turnTo(turnFacingDown(down))}
       onorientsphere={(on) => (showOrientSphere = on)}
       onorientmap={(on) => (showOrientMap = on)}
       onrepaircheck={() => (repairWanted = true)}

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Orient action (beta): rates every way to lay the model for resin printing (supports needed, islands, suction cups, flat area towards the plate, height). A sphere around the model shows each side green to red as it would do facing the plate, and a click lays that side down; the model is painted with what needs supports, its islands and its suction cups; the best three ways are listed to apply. The file is not changed.
+- Locks for the scale and the rotation, in the panel and as buttons on the scene under a shorter layer slider; a locked rotation hides the rings.
 
 ### Fixed
 
