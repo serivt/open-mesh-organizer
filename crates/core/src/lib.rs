@@ -14,5 +14,6 @@ pub mod scan;
 pub mod segment;
 pub mod sidecar;
 pub mod split;
+pub mod thickness;
 pub mod thumbs;
 mod voxel;

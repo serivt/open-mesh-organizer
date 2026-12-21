@@ -643,7 +643,8 @@ fn rescan(state: State<AppState>) {
 /// for the check of shells, holes and bad triangles and `repair-fix/{file id}` for
 /// the model repaired in the view, `cavities/{file id}` for the cavities the app
 /// hollowed out of a model it saved, and `orient/{file id}/{sx}/{sy}/{sz}` and
-/// `orient-map/{file id}/{sx}/{sy}/{sz}/{dx}/{dy}/{dz}` for the Orient action.
+/// `orient-map/{file id}/{sx}/{sy}/{sz}/{dx}/{dy}/{dz}` for the Orient action, and
+/// `thickness/{file id}/{sx}/{sy}/{sz}` for the Thickness action.
 fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     let response = if let Some(hash) = path.strip_prefix("/thumb/") {
@@ -680,6 +681,8 @@ fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
         repair_fix(&state, id)
     } else if let Some(id) = path.strip_prefix("/cavities/") {
         cavities(&state, id)
+    } else if let Some(params) = path.strip_prefix("/thickness/") {
+        thickness(&state, params)
     } else if let Some(params) = path.strip_prefix("/orient-map/") {
         orient_map(&state, params)
     } else if let Some(params) = path.strip_prefix("/orient/") {
@@ -1147,6 +1150,43 @@ fn orient_map(state: &AppState, params: &str) -> tauri::http::Result<Response<Ve
             // Lets the page read them across origins.
             .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "x-parts")
             .body(marks),
+        Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
+    }
+}
+
+/// The wall under each triangle of the model at the scale on screen
+/// (`omo_core::thickness`): a little-endian `f32` per triangle in the order of
+/// `mesh/{file id}`, in mm, NaN where none was found.
+fn thickness(state: &AppState, params: &str) -> tauri::http::Result<Response<Vec<u8>>> {
+    let Some((id, scale, _)) = model_and_numbers(params, 0) else {
+        return status(StatusCode::NOT_FOUND, "");
+    };
+    let location = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.file_location(id).ok().flatten());
+    let Some(location) = location else {
+        return status(StatusCode::NOT_FOUND, "model not found");
+    };
+    let walls = location
+        .read()
+        .map_err(|e| format!("cannot read file: {e}"))
+        .and_then(|data| {
+            wire::with_model(location.format, &data, |m| {
+                omo_core::thickness::thickness(m, scale)
+            })
+            .map_err(|e| e.to_string())
+        });
+    match walls {
+        Ok(walls) => {
+            let body: Vec<u8> = walls.iter().flat_map(|w| w.to_le_bytes()).collect();
+            Response::builder()
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .header(header::CONTENT_LENGTH, body.len())
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(body)
+        }
         Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
     }
 }
