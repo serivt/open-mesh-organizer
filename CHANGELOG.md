@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ruler on the scene (M): click two points of the model for the distance between them and along each axis, and the wall under each once measured.
 - Undo and redo of the viewer's changes (scale, rotation, hollowing, filled cavities, holes, repair shown), on the scene or with ⌘Z / Shift+⌘Z.
 
+### Changed
+
+- The parts of a group sit in a bar at the foot of the viewer, like the actions on top, instead of a column on the right; guide images keep the column.
+
 ### Fixed
 
 - Cavities of a model saved hollow by the app show again in the layer preview instead of looking solid.

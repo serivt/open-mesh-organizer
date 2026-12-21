@@ -264,7 +264,16 @@
   const ownImages = $derived(edited.get(current.id) ?? fresh.images);
   /** Every guide image on screen, the group's first; zooming steps through all. */
   const guides = $derived([...(grouped ? groupImages : []), ...(together ? [] : ownImages)]);
-  const showSide = $derived(grouped || ownImages.length > 0);
+  /** Guide images show beside the scene; the group's parts sit in the bar under it. */
+  const showSide = $derived((grouped && groupImages.length > 0) || (!together && ownImages.length > 0));
+  let partStrip = $state<HTMLDivElement>();
+
+  // The part on screen stays in view in the bar.
+  $effect(() => {
+    current;
+    together;
+    partStrip?.querySelector('.active')?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+  });
   const index = $derived(parts.findIndex((p) => p.id === current.id));
   const size = $derived.by(() => {
     if (meshes.length === 0) return together ? null : current.dims;
@@ -1326,9 +1335,50 @@
         onscalelock={(locked) => (scaleLocked = locked)}
         onrotationlock={(locked) => (rotationLocked = locked)}
       />
+      {#if grouped && group}
+        <!-- Every part of the group, like the actions above; pick one to show it alone. -->
+        <div class="parts-bar" style:--group={groupColor(group.id)} role="toolbar" aria-label="Parts of {group.name}">
+          <button class="all" class:active={together} onclick={() => (together = true)} title="Show all parts (A)">
+            <b>{parts.length}</b>
+            <span>All parts</span>
+          </button>
+          <div
+            class="strip"
+            bind:this={partStrip}
+            onwheel={(e) => {
+              // A mouse wheel scrolls the bar sideways.
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) partStrip!.scrollLeft += e.deltaY;
+            }}
+          >
+            {#each parts as part, i (part.id)}
+              <button
+                class="part"
+                class:active={!together && part.id === current.id}
+                onclick={() => show(part)}
+                title={part.relPath}
+              >
+                <span class="thumb">
+                  {#if part.hasThumb && part.hash}
+                    <img src={thumbUrl(part.hash)} alt="" draggable="false" decoding="async" />
+                  {/if}
+                  {#if together}
+                    <span class="swatch" style:background={partColor(i)}></span>
+                  {/if}
+                </span>
+                <span class="part-name">{displayName(part.name)}</span>
+              </button>
+            {/each}
+          </div>
+          {#if groupImages.length === 0}
+            <button class="add" onclick={addImages} title="Pick pictures to guide assembly of the whole group">
+              + Images
+            </button>
+          {/if}
+        </div>
+      {/if}
       {#if measuring && !loading && !error}
         {@const walls = measured?.walls.filter((w) => w !== null) ?? []}
-        <div class="measure" role="status">
+        <div class="measure" class:raised={grouped} role="status">
           {#if measured?.distance != null && measured.delta}
             <b>{length(measured.distance)} mm</b>
             <span class="axes">
@@ -1559,11 +1609,11 @@
     {/snippet}
 
     {#if showSide}
-      <!-- Guide images, and every part of the group; pick a part to show it alone. -->
+      <!-- Guide images of the group and of the part on screen. -->
       <aside
         class="part-list"
         style:--group={grouped && group ? groupColor(group.id) : 'var(--accent)'}
-        aria-label={grouped && group ? `Parts of ${group.name}` : 'Guide images'}
+        aria-label="Guide images"
       >
         {#if grouped && group}
           {#each groupImages as name, i (name)}
@@ -1583,29 +1633,6 @@
           <button class="add-guide" onclick={addOwnImages} title="Pick pictures for this model only">
             + {grouped ? 'Part' : 'Guide'} images
           </button>
-        {/if}
-        {#if grouped && group}
-          <button class="all" class:active={together} onclick={() => (together = true)} title="Show all parts (A)">
-            All {parts.length} parts
-          </button>
-          {#each parts as part, i (part.id)}
-            <button
-              class="part"
-              class:active={!together && part.id === current.id}
-              onclick={() => show(part)}
-              title={part.relPath}
-            >
-              <span class="thumb">
-                {#if part.hasThumb && part.hash}
-                  <img src={thumbUrl(part.hash)} alt="" draggable="false" decoding="async" />
-                {/if}
-                {#if together}
-                  <span class="swatch" style:background={partColor(i)}></span>
-                {/if}
-              </span>
-              <span class="part-name">{displayName(part.name)}</span>
-            </button>
-          {/each}
         {/if}
       </aside>
     {/if}
@@ -1756,6 +1783,10 @@
     white-space: nowrap;
   }
 
+  .measure.raised {
+    bottom: 112px;
+  }
+
   .measure b {
     font-size: 14px;
     color: #22d3ee;
@@ -1844,15 +1875,75 @@
     border-radius: 6px;
   }
 
-  .part-list button.active {
-    border-color: var(--group);
-    box-shadow: 0 0 0 1px var(--group);
-  }
-
-  .all,
   .add-guide {
     padding: 4px 6px;
     font-size: 12px;
+  }
+
+  /* The group's parts, floating at the foot of the scene like the actions on top. */
+  .parts-bar {
+    position: absolute;
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: stretch;
+    gap: 4px;
+    max-width: calc(100% - 180px);
+    padding: 4px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+    border-left: 3px solid var(--group);
+    background: color-mix(in srgb, var(--panel) 65%, transparent);
+    backdrop-filter: blur(6px);
+  }
+
+  .parts-bar button {
+    flex: none;
+    border-radius: 7px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--muted);
+  }
+
+  .parts-bar button:hover {
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+  }
+
+  .parts-bar button.active {
+    color: var(--text);
+    border-color: var(--group);
+    background: color-mix(in srgb, var(--group) 18%, transparent);
+  }
+
+  .strip {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .all {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 60px;
+    font-size: 11px;
+  }
+
+  .all b {
+    font-size: 18px;
+    color: var(--group);
+  }
+
+  .parts-bar .add {
+    padding: 4px 8px;
+    font-size: 11px;
+    border: 1px dashed var(--border);
   }
 
   .add-guide {
@@ -1953,13 +2044,14 @@
     display: flex;
     flex-direction: column;
     gap: 3px;
+    width: 76px;
     padding: 4px;
     text-align: left;
   }
 
   .part .thumb {
     position: relative;
-    aspect-ratio: 1;
+    height: 56px;
     border-radius: 4px;
     background: var(--card);
     overflow: hidden;
