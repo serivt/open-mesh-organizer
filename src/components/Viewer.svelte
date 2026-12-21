@@ -90,7 +90,7 @@
   let uniform = $state(true);
   /** Turn of the model on screen, in degrees about X, Y and Z; the file is never changed. */
   let rotation = $state.raw<[number, number, number]>([0, 0, 0]);
-  /** Locks keep the user from scaling or turning the model until unlocked, from one model to the next. */
+  /** Locks keep the user from scaling or turning the model until unlocked; each model starts unlocked. */
   let scaleLocked = $state(false);
   let rotationLocked = $state(false);
   /** Action picked on the scene; the side panel shows its settings. */
@@ -876,6 +876,8 @@
     layer = null;
     scale = [1, 1, 1];
     rotation = [0, 0, 0];
+    scaleLocked = false;
+    rotationLocked = false;
     hollowApplied = null;
     showCavities = true;
     filled = [];
