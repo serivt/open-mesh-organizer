@@ -92,7 +92,8 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     piece they lie in). Faces closed by a constrained Delaunay triangulation with a
     connector's outline: a pin (round or square, chamfered) on one side and a socket
     widened by the clearance on the other, or a magnet hole on both, at the pole of
-    inaccessibility of the face, made smaller or left out without room; a gap trims
+    inaccessibility of the face or where the user put it, one or a pair as far apart
+    as it allows, made smaller or left out without room; a gap trims
     both sides back. `export::parts` cuts the model with the viewer's changes, served
     as `cut/{id}` (POST, the plan as JSON; pieces in the file's coordinates;
     `x-cuts`, `x-volumes`, `x-holes`) and saved by `save_parts`, whose pieces in

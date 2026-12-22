@@ -564,6 +564,11 @@ struct PlanConnector {
     diameter: f32,
     length: f32,
     side: PlanSide,
+    #[serde(default)]
+    pair: bool,
+    /// Where on the face, in the file's coordinates.
+    #[serde(default)]
+    at: Option<[f32; 3]>,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -622,6 +627,8 @@ impl CutPlan {
                         PlanSide::Front => PinSide::Front,
                         PlanSide::Back => PinSide::Back,
                     },
+                    pair: c.connector.pair,
+                    at: c.connector.at.filter(|p| finite(p)),
                 },
             })
             .collect();

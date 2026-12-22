@@ -217,6 +217,10 @@ pub fn parts(
         .map(|c| crate::cut::Cut {
             origin: [0, 1, 2].map(|a| c.origin[a] * s[a]),
             normal: [0, 1, 2].map(|a| c.normal[a] / s[a]),
+            connector: crate::cut::Connector {
+                at: c.connector.at.map(|p| [0, 1, 2].map(|a| p[a] * s[a])),
+                ..c.connector
+            },
             ..*c
         })
         .collect();
@@ -948,6 +952,8 @@ mod tests {
                 diameter: 4.0,
                 length: 3.0,
                 side: crate::cut::PinSide::Smaller,
+                pair: false,
+                at: None,
             },
         };
         let mut parts = parts(&mesh, &edits, &[cut], crate::cut::Fit::default());

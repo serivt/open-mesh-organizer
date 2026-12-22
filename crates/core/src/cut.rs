@@ -15,9 +15,11 @@
 //! its loops (spade), the connector's outline among them: a pin stands on the
 //! outline of one side (walls, a chamfered tip) and the other gets a socket, the
 //! outline widened by the clearance, as deep as the pin plus the clearance. A
-//! connector goes where the face has the most room around it (the pole of
-//! inaccessibility of its loops); too big for the face, or too long for the depth of
-//! the piece it goes into, it is made smaller, or left out when it would be tiny.
+//! connector goes where it is asked to if that is on the face, or else where the
+//! face has the most room around it (the pole of inaccessibility of its loops); a
+//! pair goes as far apart as the face allows, or one alone without room for two.
+//! Too big for the face, or too long for the depth of the piece it goes into, it is
+//! made smaller, or left out when it would be tiny.
 //! With a gap, each side is trimmed back by half of it before it is closed.
 
 use std::collections::{HashMap, HashSet};
@@ -55,6 +57,12 @@ pub struct Connector {
     /// How far the pin goes into the other piece, or how thick the magnet is, mm.
     pub length: f32,
     pub side: PinSide,
+    /// Two connectors on each face, as far apart as it allows, so the pieces
+    /// cannot turn on them; one where there is no room for two.
+    pub pair: bool,
+    /// Where on its face the (first) connector goes, projected onto the plane;
+    /// the face's widest point when None or not on that face.
+    pub at: Option<Vec3>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -702,43 +710,39 @@ fn connect(
     fit: Fit,
     outcome: &mut Outcome,
 ) {
-    let mut fittings: [Option<Fitting>; 2] = [None, None];
+    let mut fittings: [Vec<Fitting>; 2] = [Vec::new(), Vec::new()];
     if connector.shape != Shape::None {
         match fittings_for(groups, face, sides, plane, connector, fit) {
             Some((made, shrunk)) => {
                 fittings = made;
-                outcome.connectors += 1;
+                outcome.connectors += fittings[0].len();
                 outcome.shrunk += usize::from(shrunk);
             }
             None => outcome.skipped += 1,
         }
     }
-    let had = fittings.iter().any(Option::is_some);
+    let made = fittings[0].len();
     let mut closed: [Vec<Triangle>; 2] = [Vec::new(), Vec::new()];
     let mut failed = false;
     for side in 0..2 {
         // The front piece's face looks back along the normal.
         let want = if side == 0 { scale(plane.n, -1.0) } else { plane.n };
         let (loops, at) = &sides[side];
-        match cap(
-            loops,
-            fittings[side].as_ref().map(|f| f.outline.as_slice()),
-            at,
-            want,
-        ) {
+        let holes: Vec<&[Vec3]> = fittings[side].iter().map(|f| f.outline.as_slice()).collect();
+        match cap(loops, &holes, at, want) {
             Some(tris) => closed[side] = tris,
             None => failed = true,
         }
     }
-    if failed && had {
-        // No clean cap with the outline: closed without the connector.
-        fittings = [None, None];
-        outcome.connectors -= 1;
+    if failed && made > 0 {
+        // No clean cap with the outlines: closed without the connectors.
+        fittings = [Vec::new(), Vec::new()];
+        outcome.connectors -= made;
         outcome.skipped += 1;
         for side in 0..2 {
             let want = if side == 0 { scale(plane.n, -1.0) } else { plane.n };
             let (loops, at) = &sides[side];
-            closed[side] = cap(loops, None, at, want).unwrap_or_else(|| fan_caps(loops, want));
+            closed[side] = cap(loops, &[], at, want).unwrap_or_else(|| fan_caps(loops, want));
         }
     } else if failed {
         for side in 0..2 {
@@ -750,14 +754,14 @@ fn connect(
     }
     for (side, group) in [face.front, face.back].into_iter().enumerate() {
         groups[group].append(&mut closed[side]);
-        if let Some(f) = fittings[side].take() {
+        for f in std::mem::take(&mut fittings[side]) {
             groups[group].extend(f.tube);
         }
     }
 }
 
-/// The pin and socket (or the two magnet holes) of a face, front side first, and
-/// whether they had to be made smaller; None when there is no room for one.
+/// The pins and sockets (or the magnet holes) of a face, front side first, and
+/// whether they had to be made smaller or fewer; None when there is no room for one.
 fn fittings_for(
     groups: &[Vec<Triangle>],
     face: &Face,
@@ -765,44 +769,64 @@ fn fittings_for(
     plane: &Plane,
     connector: &Connector,
     fit: Fit,
-) -> Option<([Option<Fitting>; 2], bool)> {
+) -> Option<([Vec<Fitting>; 2], bool)> {
     let flat_of = |loops: &[Vec<Vec3>]| -> Vec<Vec<[f64; 2]>> {
         loops
             .iter()
             .map(|l| l.iter().map(|v| plane.flat(v.map(f64::from))).collect())
             .collect()
     };
-    let polygons = flat_of(&face.loops);
-    let (centre, _) = pole(&polygons)?;
-    let room = [polygons, flat_of(&sides[0].0), flat_of(&sides[1].0)]
-        .iter()
-        .map(|p| room(p, centre))
-        .fold(f64::INFINITY, f64::min);
+    let sets = [flat_of(&face.loops), flat_of(&sides[0].0), flat_of(&sides[1].0)];
+    let room_at = |p: [f64; 2]| sets.iter().map(|s| room(s, p)).fold(f64::INFINITY, f64::min);
+    let (widest, _) = pole(&sets[0])?;
+    let chosen = connector
+        .at
+        .map(|a| plane.flat(a.map(f64::from)))
+        .filter(|&p| room_at(p) > 0.0);
+    let first = chosen.unwrap_or(widest);
     let clearance = fit.clearance.max(0.0) as f64;
     let square = connector.shape == Shape::Square;
     // How far the outline reaches from its centre, per unit of half width.
     let widen = if square { std::f64::consts::SQRT_2 } else { 1.0 };
     let mut half = connector.diameter.max(0.0) as f64 / 2.0;
     let mut shrunk = false;
-    if (half + clearance) * widen + MARGIN > room {
-        half = (room - MARGIN) / widen - clearance;
-        shrunk = true;
+    let mut centres = vec![first];
+    if connector.pair {
+        match pair(
+            &room_at,
+            &sets[0],
+            first,
+            chosen.is_some(),
+            (half + clearance) * widen,
+        ) {
+            Some(two) => centres = two,
+            None => shrunk = true,
+        }
+    }
+    if centres.len() == 1 {
+        let room = room_at(first);
+        if (half + clearance) * widen + MARGIN > room {
+            half = (room - MARGIN) / widen - clearance;
+            shrunk = true;
+        }
     }
     if half < MIN_PIN {
         return None;
     }
     let mut length = connector.length.max(0.0) as f64;
     let reach = (half + clearance) * widen;
+    // The least depth under any of the outlines.
+    let least = |group: usize, side: usize, into: D3| -> f64 {
+        centres
+            .iter()
+            .map(|&c| depth(&groups[group], &sides[side].1, c, reach, into))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let mut made: [Vec<Fitting>; 2] = [Vec::new(), Vec::new()];
 
     if connector.shape == Shape::Magnet {
-        let mut made: [Option<Fitting>; 2] = [None, None];
-        let mut depths = [0.0; 2];
-        for side in 0..2 {
-            let into = if side == 0 { plane.n } else { scale(plane.n, -1.0) };
-            let group = if side == 0 { face.front } else { face.back };
-            depths[side] = depth(&groups[group], &sides[side].1, centre, reach, into);
-        }
-        let most = depths[0].min(depths[1]) - MARGIN - clearance;
+        let into = [plane.n, scale(plane.n, -1.0)];
+        let most = least(face.front, 0, into[0]).min(least(face.back, 1, into[1])) - MARGIN - clearance;
         if length > most {
             length = most;
             shrunk = true;
@@ -811,15 +835,16 @@ fn fittings_for(
             return None;
         }
         for side in 0..2 {
-            let into = if side == 0 { plane.n } else { scale(plane.n, -1.0) };
-            made[side] = Some(socket(
-                &sides[side].1,
-                centre,
-                half + clearance,
-                square,
-                length + clearance,
-                into,
-            ));
+            for &c in &centres {
+                made[side].push(socket(
+                    &sides[side].1,
+                    c,
+                    half + clearance,
+                    square,
+                    length + clearance,
+                    into[side],
+                ));
+            }
         }
         return Some((made, shrunk));
     }
@@ -836,7 +861,7 @@ fn fittings_for(
     let socket_group = if pin_front { face.back } else { face.front };
     // From the pin's piece into the socket's.
     let into = if pin_front { scale(plane.n, -1.0) } else { plane.n };
-    let available = depth(&groups[socket_group], &sides[socket_side].1, centre, reach, into);
+    let available = least(socket_group, socket_side, into);
     if length + clearance + MARGIN > available {
         length = available - MARGIN - clearance;
         shrunk = true;
@@ -845,19 +870,76 @@ fn fittings_for(
         return None;
     }
     let between = (sides[socket_side].1.height(sides[pin_side].1.o)).abs();
-    let pin = pin(&sides[pin_side].1, centre, half, square, length + between, into);
-    let hole = socket(
-        &sides[socket_side].1,
-        centre,
-        half + clearance,
-        square,
-        length + clearance,
-        into,
-    );
-    let mut made: [Option<Fitting>; 2] = [None, None];
-    made[pin_side] = Some(pin);
-    made[socket_side] = Some(hole);
+    for &c in &centres {
+        made[pin_side].push(pin(&sides[pin_side].1, c, half, square, length + between, into));
+        made[socket_side].push(socket(
+            &sides[socket_side].1,
+            c,
+            half + clearance,
+            square,
+            length + clearance,
+            into,
+        ));
+    }
     Some((made, shrunk))
+}
+
+/// Centres for two connectors reaching `reach` from them, as far apart as the face
+/// (`polygons`, its room measured by `room_at`) allows, `first` one of them when
+/// `keep`; None without room for two.
+fn pair(
+    room_at: &dyn Fn([f64; 2]) -> f64,
+    polygons: &[Vec<[f64; 2]>],
+    first: [f64; 2],
+    keep: bool,
+    reach: f64,
+) -> Option<Vec<[f64; 2]>> {
+    let need = reach + MARGIN;
+    let apart = 2.0 * reach + MARGIN;
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for q in polygons.iter().flatten() {
+        for a in 0..2 {
+            lo[a] = lo[a].min(q[a]);
+            hi[a] = hi[a].max(q[a]);
+        }
+    }
+    const CELLS: usize = 32;
+    let step = (hi[0] - lo[0]).max(hi[1] - lo[1]) / CELLS as f64;
+    if step.is_nan() || step <= 0.0 {
+        return None;
+    }
+    let mut spots = Vec::new();
+    for i in 0..=CELLS {
+        for j in 0..=CELLS {
+            let p = [lo[0] + i as f64 * step, lo[1] + j as f64 * step];
+            if room_at(p) >= need {
+                spots.push(p);
+            }
+        }
+    }
+    let far = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let mut best: Option<([f64; 2], [f64; 2], f64)> = None;
+    if keep {
+        if room_at(first) < need {
+            return None;
+        }
+        for &p in &spots {
+            let d = far(first, p);
+            if d >= apart && best.is_none_or(|b| d > b.2) {
+                best = Some((first, p, d));
+            }
+        }
+    } else {
+        for (k, &a) in spots.iter().enumerate() {
+            for &b in &spots[k + 1..] {
+                let d = far(a, b);
+                if d >= apart && best.is_none_or(|x| d > x.2) {
+                    best = Some((a, b, d));
+                }
+            }
+        }
+    }
+    best.map(|(a, b, _)| vec![a, b])
 }
 
 /// How deep the piece is under the outline: from points on its face, the nearest
@@ -996,10 +1078,14 @@ impl HasPosition for Corner {
     }
 }
 
-/// Triangles closing `loops` on the plane (and around `hole`, the outline of a
-/// connector), facing `want`; None if they cannot be filled cleanly.
-fn cap(loops: &[Vec<Vec3>], hole: Option<&[Vec3]>, at: &Plane, want: D3) -> Option<Vec<Triangle>> {
-    let all: Vec<&[Vec3]> = loops.iter().map(Vec::as_slice).chain(hole).collect();
+/// Triangles closing `loops` on the plane (and around `holes`, the outlines of its
+/// connectors), facing `want`; None if they cannot be filled cleanly.
+fn cap(loops: &[Vec<Vec3>], holes: &[&[Vec3]], at: &Plane, want: D3) -> Option<Vec<Triangle>> {
+    let all: Vec<&[Vec3]> = loops
+        .iter()
+        .map(Vec::as_slice)
+        .chain(holes.iter().copied())
+        .collect();
     let corners: Vec<Vec3> = all.iter().flat_map(|l| l.iter().copied()).collect();
     let flat: Vec<[f64; 2]> = corners.iter().map(|v| at.flat(v.map(f64::from))).collect();
     let mut cdt: ConstrainedDelaunayTriangulation<Corner> = ConstrainedDelaunayTriangulation::new();
@@ -1282,6 +1368,8 @@ mod tests {
                 diameter: 4.0,
                 length: 3.0,
                 side: PinSide::Front,
+                pair: false,
+                at: None,
             },
         }
     }
@@ -1451,5 +1539,60 @@ mod tests {
         let pin = 16.0 * 4.0 - 16.0 * 0.4 * 0.4 / 2.0;
         let hole = 4.4 * 4.4 * 3.2;
         assert!((total - (900.0 + pin - hole)).abs() < 0.3, "{total}");
+    }
+
+    #[test]
+    fn a_pair_of_pins_goes_far_apart() {
+        let mut tris = Vec::new();
+        cuboid(&mut tris, [0.0; 3], [30.0, 10.0, 10.0], 3, false);
+        let mut c = across(5.0, Shape::Round);
+        c.connector.pair = true;
+        let fit = Fit {
+            clearance: 0.2,
+            gap: 0.0,
+        };
+        let cut = cut(tris, &[c], fit);
+        assert_eq!(cut.cuts[0].connectors, 2, "{:?}", cut.cuts[0]);
+        assert_eq!(cut.cuts[0].shrunk, 0);
+        assert!(cut.pieces.iter().all(|p| closed(p)));
+        let total: f64 = cut.pieces.iter().map(|p| volume(p)).sum();
+        let pin = std::f64::consts::PI * 4.0 * 3.0;
+        let hole = std::f64::consts::PI * 2.2 * 2.2 * 3.2;
+        assert!((total - (3000.0 + 2.0 * (pin - hole))).abs() < 3.0, "{total}");
+        // The pins (and their sockets) go to both ends of the face.
+        let tips: Vec<f32> = cut
+            .pieces
+            .iter()
+            .flatten()
+            .flatten()
+            .filter(|v| v[2] > 1.5 && v[2] < 3.0)
+            .map(|v| v[0])
+            .collect();
+        assert!(
+            tips.iter().any(|&x| x < 8.0) && tips.iter().any(|&x| x > 22.0),
+            "{tips:?}"
+        );
+    }
+
+    #[test]
+    fn a_pin_goes_where_it_is_asked() {
+        let mut tris = Vec::new();
+        cuboid(&mut tris, [0.0; 3], [30.0, 10.0, 10.0], 3, false);
+        let mut c = across(5.0, Shape::Round);
+        c.connector.at = Some([24.0, 5.0, 7.0]);
+        let cut = cut(tris, &[c], Fit::default());
+        assert_eq!(cut.cuts[0].connectors, 1, "{:?}", cut.cuts[0]);
+        assert!(cut.pieces.iter().all(|p| closed(p)));
+        // The pin and its socket reach down from the face at x = 24.
+        let tips: Vec<f32> = cut
+            .pieces
+            .iter()
+            .flatten()
+            .flatten()
+            .filter(|v| v[2] > 1.5 && v[2] < 3.0)
+            .map(|v| v[0])
+            .collect();
+        assert!(!tips.is_empty());
+        assert!(tips.iter().all(|&x| (x - 24.0).abs() < 2.5), "{tips:?}");
     }
 }
