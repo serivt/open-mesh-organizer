@@ -8,6 +8,7 @@ import type { MeshData } from './meshData';
 import { TriangleGrid } from './triangleGrid';
 import { FILM, pool, type Pooling, type PoolSpot } from './pooling';
 import type { Survey } from './orient';
+import { sectionLoops, type SectionLoop } from './section';
 
 /** Same viewing direction as the CPU thumbnails, so the first view matches. */
 const VIEW_DIR = new THREE.Vector3(0.62, -1, 0.72).normalize();
@@ -132,9 +133,31 @@ export class ModelScene {
     group: THREE.Group;
     parts: Map<number, { mesh: THREE.Mesh; direction: THREE.Vector3; cap: THREE.Mesh | null }>;
     radius: number;
+    /** The parts have positions of their own (the pieces of the Cut mode). */
+    own: boolean;
   } | null = null;
   /** Animation frame of the parts moving apart or together, or 0. */
   private splitFrame = 0;
+  /**
+   * Pieces of the Cut mode (9 floats per triangle each, in the file's coordinates),
+   * shown apart instead of the segment parts while set.
+   */
+  private pieces: Float32Array[] | null = null;
+  /** Planes of the Cut mode, in the file's coordinates, drawn in `cutGroup` with their discs and sections. */
+  private cuts: SceneCut[] = [];
+  private selectedCut: number | null = null;
+  private onCutMove: ((id: number, origin: Triple, normal: Triple) => void) | null = null;
+  private cutGroup = new THREE.Group();
+  /** Section of each cut's plane with the model, in the file's coordinates, by the plane it was worked out for. */
+  private sections = new Map<number, { key: string; loops: SectionLoop[] }>();
+  /** Arrows (or rings) on the plane picked, moving `cutHandle`. */
+  private cutGizmo: TransformControls;
+  private cutHandle = new THREE.Object3D();
+  private cutFrame = 0;
+  /** Drawing a cut: a line dragged across the model, from `knifeFrom` (device coordinates). */
+  private knife: ((cut: KnifeCut | null) => void) | null = null;
+  private knifeFrom: THREE.Vector2 | null = null;
+  private knifeLine: THREE.Line;
   /** Turn of the model on screen, about its centre; the file is never changed. */
   private rotation = new THREE.Quaternion();
   /** Rings to turn the model with the pointer, on `pivot` at the model's centre. */
@@ -204,6 +227,25 @@ export class ModelScene {
     this.gizmo.addEventListener('objectChange', () => this.turning());
     this.gizmo.addEventListener('change', () => this.requestRender());
     this.scene.add(this.pivot, this.gizmo.getHelper());
+
+    this.cutGizmo = new TransformControls(this.camera, canvas);
+    this.cutGizmo.setSpace('local');
+    this.cutGizmo.enabled = false;
+    this.cutGizmo.getHelper().visible = false;
+    this.cutGizmo.addEventListener('dragging-changed', (e) => {
+      this.controls.enabled = !e.value;
+      if (!e.value) this.cutMoved();
+    });
+    this.cutGizmo.addEventListener('objectChange', () => this.cutMoving());
+    this.cutGizmo.addEventListener('change', () => this.requestRender());
+    this.knifeLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+      new THREE.LineBasicMaterial({ color: CUT_COLOR, depthTest: false, transparent: true }),
+    );
+    this.knifeLine.renderOrder = 5;
+    this.knifeLine.frustumCulled = false;
+    this.knifeLine.visible = false;
+    this.scene.add(this.cutHandle, this.cutGizmo.getHelper(), this.cutGroup, this.knifeLine);
     this.pick.material.clippingPlanes = [this.clip];
     canvas.addEventListener('pointermove', this.brushMove);
     canvas.addEventListener('pointerdown', this.brushDown);
@@ -217,6 +259,9 @@ export class ModelScene {
     canvas.addEventListener('pointerup', this.orientUp);
     canvas.addEventListener('pointerdown', this.measureDown);
     canvas.addEventListener('pointerup', this.measureUp);
+    canvas.addEventListener('pointerdown', this.knifeDown);
+    canvas.addEventListener('pointermove', this.knifeMove);
+    canvas.addEventListener('pointerup', this.knifeUp);
 
     this.resize = new ResizeObserver(() => this.fitCanvas());
     this.resize.observe(canvas.parentElement ?? canvas);
@@ -305,6 +350,7 @@ export class ModelScene {
     const centre = this.fileBox.getCenter(new THREE.Vector3()).multiply(this.scale).applyQuaternion(this.pivot.quaternion);
     this.model.position.copy(this.pivot.position).sub(centre);
     this.placeMeasure();
+    this.placeCuts();
     this.requestRender();
   }
 
@@ -373,6 +419,7 @@ export class ModelScene {
     this.height = size.z;
     this.placeOrientSphere(size.z);
     this.placeMeasure();
+    this.placeCuts();
     this.radius = Math.max(size.length() / 2, 1);
     // Only drawn where the model is, so it just has to cover it.
     this.cap.scale.setScalar(this.radius * 4);
@@ -657,21 +704,28 @@ export class ModelScene {
     this.requestRender();
   }
 
+  /**
+   * The pieces of the Cut mode (9 floats per triangle each, in the file's
+   * coordinates), split apart by `setSplit` instead of the segment parts; null goes
+   * back to the parts.
+   */
+  setSplitPieces(pieces: Float32Array[] | null) {
+    if (pieces === this.pieces) return;
+    this.clearSplit();
+    this.pieces = pieces;
+  }
+
   private buildSplit() {
     const body = this.body;
     const labels = this.segments;
-    if (!this.model || !body || !labels) return;
+    const pieces = this.pieces;
+    if (!this.model || !body || (!labels && !pieces)) return;
     const position = body.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const p = position.array as Float32Array;
     const into = (l: number) => this.merged[l] ?? l;
 
-    // Triangles and area-weighted surface centre of each part, in the file's coordinates.
-    const count = new Map<number, number>();
+    // Area-weighted surface centre of each part, in the file's coordinates.
     const centre = new Map<number, [number, number, number, number]>();
-    for (let t = 0; t < labels.length; t++) {
-      const part = into(labels[t]);
-      count.set(part, (count.get(part) ?? 0) + 1);
-      const i = t * 9;
+    const weigh = (part: number, p: Float32Array, i: number) => {
       const ax = p[i + 3] - p[i], ay = p[i + 4] - p[i + 1], az = p[i + 5] - p[i + 2];
       const bx = p[i + 6] - p[i], by = p[i + 7] - p[i + 1], bz = p[i + 8] - p[i + 2];
       const area = Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx) / 2;
@@ -679,18 +733,32 @@ export class ModelScene {
       for (let a = 0; a < 3; a++) c[a] += (area * (p[i + a] + p[i + 3 + a] + p[i + 6 + a])) / 3;
       c[3] += area;
       centre.set(part, c);
+    };
+    const geometries = new Map<number, THREE.BufferGeometry>();
+    if (pieces) {
+      pieces.forEach((positions, part) => {
+        for (let i = 0; i < positions.length; i += 9) weigh(part, positions, i);
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometries.set(part, geometry);
+      });
+    } else if (labels) {
+      const p = position.array as Float32Array;
+      for (let t = 0; t < labels.length; t++) weigh(into(labels[t]), p, t * 9);
+      for (const [part, index] of partIndices(labels, into)) {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', position);
+        geometry.setIndex(new THREE.BufferAttribute(index, 1));
+        geometries.set(part, geometry);
+      }
     }
-    const indices = partIndices(labels, into);
 
     body.updateWorldMatrix(true, false);
     const middle = new THREE.Vector3(0, 0, this.height / 2);
     const group = new THREE.Group();
     const parts = new Map<number, { mesh: THREE.Mesh; direction: THREE.Vector3; cap: THREE.Mesh | null }>();
     let k = 0;
-    for (const [part, index] of indices) {
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', position);
-      geometry.setIndex(new THREE.BufferAttribute(index, 1));
+    for (const [part, geometry] of geometries) {
       const material = new THREE.MeshStandardMaterial({
         color: segmentColor(part),
         roughness: 0.7,
@@ -702,7 +770,7 @@ export class ModelScene {
       mesh.matrixAutoUpdate = false;
       // The shared positions span the whole model; bounds per part are not worth computing.
       mesh.frustumCulled = false;
-      const c = centre.get(part)!;
+      const c = centre.get(part) ?? [0, 0, 0, 1];
       const world = new THREE.Vector3(c[0] / c[3], c[1] / c[3], c[2] / c[3]).applyMatrix4(body.matrixWorld);
       const direction = world.sub(middle);
       if (direction.lengthSq() < 1e-6) {
@@ -720,8 +788,9 @@ export class ModelScene {
     // Open parts would confuse the layer preview's section.
     this.clip.constant = OFF;
     this.cap.visible = false;
-    this.split = { distance: 0, solo: null, group, parts, radius: this.radius };
+    this.split = { distance: 0, solo: null, group, parts, radius: this.radius, own: pieces !== null };
     this.tintSplit();
+    this.placeCuts();
   }
 
   private placeSplit() {
@@ -781,7 +850,7 @@ export class ModelScene {
     for (const { mesh, cap } of split.parts.values()) {
       // The positions belong to the model: let go of them first, so disposing
       // frees only this part's index.
-      mesh.geometry.deleteAttribute('position');
+      if (!split.own) mesh.geometry.deleteAttribute('position');
       mesh.geometry.dispose();
       (mesh.material as THREE.Material).dispose();
       if (cap) {
@@ -794,6 +863,286 @@ export class ModelScene {
     this.radius = split.radius;
     this.setLayer(this.cut);
     this.frame();
+    this.placeCuts();
+  }
+
+  /**
+   * The planes of the Cut mode (in the file's coordinates, radius in mm), each a
+   * disc with the section it cuts drawn on the model: loops inside the disc bright,
+   * the rest dim. The one `selected` gets arrows to move it, and `onmove` hears
+   * where it was moved to once let go. Hidden while pieces are shown apart.
+   */
+  setCuts(cuts: SceneCut[], selected: number | null, onmove: ((id: number, origin: Triple, normal: Triple) => void) | null) {
+    this.cuts = cuts.map((c) => ({ ...c, origin: [...c.origin], normal: [...c.normal] }));
+    this.selectedCut = selected;
+    this.onCutMove = onmove;
+    for (const id of [...this.sections.keys()]) if (!cuts.some((c) => c.id === id)) this.sections.delete(id);
+    this.placeCuts();
+  }
+
+  /** Whether the arrows of the picked cut move it or turn it. */
+  setCutGizmo(mode: 'move' | 'turn') {
+    this.cutGizmo.setMode(mode === 'move' ? 'translate' : 'rotate');
+    // Turning about its own normal changes nothing.
+    this.cutGizmo.showZ = mode === 'move';
+    this.requestRender();
+  }
+
+  /**
+   * Drawing a cut: the left button drags a line across the model (the right one
+   * still turns it) and `onknife` gets the plane through the line and the eye,
+   * around the loops of its section that lie between the line's ends, or null when
+   * none does. Null stops drawing.
+   */
+  setKnife(onknife: ((cut: KnifeCut | null) => void) | null) {
+    this.knife = onknife;
+    this.knifeFrom = null;
+    this.knifeLine.visible = false;
+    this.controls.mouseButtons =
+      onknife || this.brush
+        ? { LEFT: -1 as THREE.MOUSE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
+        : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+    this.canvas.style.cursor = onknife || this.brush || this.drill || this.measure ? 'crosshair' : '';
+    this.placeCuts();
+  }
+
+  private cutToWorld(cut: SceneCut, model: THREE.Object3D): { origin: THREE.Vector3; normal: THREE.Vector3 } {
+    model.updateWorldMatrix(true, false);
+    const origin = new THREE.Vector3(...cut.origin).applyMatrix4(model.matrixWorld);
+    const normal = new THREE.Vector3(...cut.normal)
+      .applyMatrix3(new THREE.Matrix3().getNormalMatrix(model.matrixWorld))
+      .normalize();
+    return { origin, normal };
+  }
+
+  /** A plane on screen (through `origin`, square to `normal`) in the file's coordinates. */
+  private planeToLocal(origin: THREE.Vector3, normal: THREE.Vector3, model: THREE.Object3D) {
+    model.updateWorldMatrix(true, false);
+    // Normals go back through the transpose of the turn and scale.
+    const m = new THREE.Matrix3().setFromMatrix4(model.matrixWorld).transpose();
+    return { origin: model.worldToLocal(origin.clone()), normal: normal.clone().applyMatrix3(m).normalize() };
+  }
+
+  /** Section of the model (and of the hollowing's walls) with a cut's plane, in the file's coordinates. */
+  private sectionOf(cut: SceneCut): SectionLoop[] {
+    const key = `${cut.origin}|${cut.normal}`;
+    const known = this.sections.get(cut.id);
+    if (known?.key === key) return known.loops;
+    const point = new THREE.Vector3(...cut.origin);
+    const normal = new THREE.Vector3(...cut.normal);
+    const loops = this.sectionAt(point, normal);
+    this.sections.set(cut.id, { key, loops });
+    return loops;
+  }
+
+  private sectionAt(point: THREE.Vector3, normal: THREE.Vector3): SectionLoop[] {
+    const loops: SectionLoop[] = [];
+    for (const mesh of [this.body, this.hollow]) {
+      const positions = mesh?.geometry.getAttribute('position')?.array as Float32Array | undefined;
+      if (positions) loops.push(...sectionLoops(positions, point, normal));
+    }
+    return loops;
+  }
+
+  /** Draws the cuts where the model is now, and puts the arrows on the one picked. */
+  private placeCuts() {
+    for (const child of [...this.cutGroup.children]) {
+      this.cutGroup.remove(child);
+      child.traverse((o) => {
+        const object = o as THREE.Mesh;
+        object.geometry?.dispose();
+        (object.material as THREE.Material | undefined)?.dispose?.();
+      });
+    }
+    const model = this.model;
+    const shown = model !== null && this.split === null && this.cuts.length > 0;
+    let picked: { origin: THREE.Vector3; quaternion: THREE.Quaternion } | null = null;
+    if (shown && model) {
+      for (const cut of this.cuts) {
+        const { origin, normal } = this.cutToWorld(cut, model);
+        const quaternion = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
+        const selected = cut.id === this.selectedCut;
+        const disc = new THREE.Mesh(
+          new THREE.CircleGeometry(cut.radius, 64),
+          new THREE.MeshBasicMaterial({
+            color: CUT_COLOR,
+            transparent: true,
+            opacity: selected ? 0.2 : 0.08,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        disc.position.copy(origin);
+        disc.quaternion.copy(quaternion);
+        disc.renderOrder = 3;
+        const rim = new THREE.LineLoop(
+          new THREE.BufferGeometry().setFromPoints(
+            Array.from({ length: 64 }, (_, i) => {
+              const a = (i / 64) * Math.PI * 2;
+              return new THREE.Vector3(Math.cos(a) * cut.radius, Math.sin(a) * cut.radius, 0);
+            }),
+          ),
+          new THREE.LineBasicMaterial({ color: CUT_COLOR, transparent: true, opacity: selected ? 0.9 : 0.4 }),
+        );
+        disc.add(rim);
+        this.cutGroup.add(disc);
+
+        // The section: what the disc takes in is cut, the rest is not.
+        const inside: number[] = [];
+        const outside: number[] = [];
+        const p = new THREE.Vector3();
+        for (const loop of this.sectionOf(cut)) {
+          const points = loop.points;
+          const world: THREE.Vector3[] = [];
+          for (let i = 0; i < points.length; i += 3) {
+            world.push(p.set(points[i], points[i + 1], points[i + 2]).applyMatrix4(model.matrixWorld).clone());
+          }
+          const within = loop.closed && world.every((w) => w.distanceTo(origin) <= cut.radius);
+          const into = within ? inside : outside;
+          const last = loop.closed ? world.length : world.length - 1;
+          for (let i = 0; i < last; i++) {
+            const a = world[i];
+            const b = world[(i + 1) % world.length];
+            into.push(a.x, a.y, a.z, b.x, b.y, b.z);
+          }
+        }
+        for (const [lines, color, opacity] of [
+          [inside, selected ? CUT_SELECTED : CUT_COLOR, 1],
+          [outside, 0x8a93a6, 0.5],
+        ] as const) {
+          if (lines.length === 0) continue;
+          const geometry = new THREE.BufferGeometry();
+          geometry.setAttribute('position', new THREE.Float32BufferAttribute(lines, 3));
+          const segments = new THREE.LineSegments(
+            geometry,
+            new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthTest: false }),
+          );
+          segments.renderOrder = 4;
+          segments.frustumCulled = false;
+          this.cutGroup.add(segments);
+        }
+        if (selected) {
+          // Towards the front: the side a pin goes on when set to it.
+          const arrow = new THREE.ArrowHelper(normal, origin, Math.max(cut.radius * 0.6, 2), CUT_SELECTED);
+          arrow.renderOrder = 4;
+          this.cutGroup.add(arrow);
+          picked = { origin, quaternion };
+        }
+      }
+    }
+    const gizmo = picked !== null && this.knife === null && this.onCutMove !== null;
+    if (gizmo && picked && !this.cutGizmo.dragging) {
+      this.cutHandle.position.copy(picked.origin);
+      this.cutHandle.quaternion.copy(picked.quaternion);
+    }
+    this.cutGizmo.enabled = gizmo;
+    this.cutGizmo.getHelper().visible = gizmo;
+    if (gizmo && this.cutGizmo.object !== this.cutHandle) this.cutGizmo.attach(this.cutHandle);
+    else if (!gizmo && this.cutGizmo.object) this.cutGizmo.detach();
+    this.requestRender();
+  }
+
+  /** While the arrows move a cut: it follows, its section redrawn once a frame. */
+  private cutMoving() {
+    const model = this.model;
+    const cut = this.cuts.find((c) => c.id === this.selectedCut);
+    if (!model || !cut) return;
+    const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(this.cutHandle.quaternion);
+    const local = this.planeToLocal(this.cutHandle.position, normal, model);
+    cut.origin = local.origin.toArray() as Triple;
+    cut.normal = local.normal.toArray() as Triple;
+    if (!this.cutFrame) {
+      this.cutFrame = requestAnimationFrame(() => {
+        this.cutFrame = 0;
+        this.placeCuts();
+      });
+    }
+  }
+
+  private cutMoved() {
+    const cut = this.cuts.find((c) => c.id === this.selectedCut);
+    if (cut) this.onCutMove?.(cut.id, [...cut.origin], [...cut.normal]);
+  }
+
+  /** Where a pointer event is, in device coordinates. */
+  private device(e: PointerEvent): THREE.Vector2 {
+    const rect = this.canvas.getBoundingClientRect();
+    return new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+  }
+
+  private knifeDown = (e: PointerEvent) => {
+    if (!this.knife || e.button !== 0) return;
+    this.knifeFrom = this.device(e);
+    try {
+      this.canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Not a live pointer (e.g. synthetic); drawing works without capture.
+    }
+  };
+
+  private knifeMove = (e: PointerEvent) => {
+    const from = this.knifeFrom;
+    if (!this.knife || !from) return;
+    // Just past the near plane, so it is drawn over everything.
+    const a = new THREE.Vector3(from.x, from.y, -0.9).unproject(this.camera);
+    const to = this.device(e);
+    const b = new THREE.Vector3(to.x, to.y, -0.9).unproject(this.camera);
+    this.knifeLine.geometry.setFromPoints([a, b]);
+    this.knifeLine.visible = true;
+    this.requestRender();
+  };
+
+  private knifeUp = (e: PointerEvent) => {
+    const from = this.knifeFrom;
+    if (!this.knife || !from || e.button !== 0) return;
+    this.knifeFrom = null;
+    this.knifeLine.visible = false;
+    this.requestRender();
+    const to = this.device(e);
+    const rect = this.canvas.getBoundingClientRect();
+    // A click, not a line.
+    if (Math.hypot(((to.x - from.x) * rect.width) / 2, ((to.y - from.y) * rect.height) / 2) < 8) return;
+    this.knife(this.knifeCut(from, to));
+  };
+
+  /** The cut a line on screen from `a` to `b` draws (device coordinates), if it crosses a part. */
+  private knifeCut(a: THREE.Vector2, b: THREE.Vector2): KnifeCut | null {
+    const model = this.model;
+    if (!model) return null;
+    this.camera.updateMatrixWorld();
+    const eye = this.camera.position.clone();
+    const pa = new THREE.Vector3(a.x, a.y, 0.5).unproject(this.camera).sub(eye);
+    const pb = new THREE.Vector3(b.x, b.y, 0.5).unproject(this.camera).sub(eye);
+    const normal = pa.cross(pb).normalize();
+    if (normal.lengthSq() < 0.5) return null;
+    const local = this.planeToLocal(eye, normal, model);
+    model.updateWorldMatrix(true, false);
+    const line = b.clone().sub(a);
+    const span = line.lengthSq();
+    const kept: THREE.Vector3[] = [];
+    const p = new THREE.Vector3();
+    for (const loop of this.sectionAt(local.origin, local.normal)) {
+      if (!loop.closed) continue;
+      const world: THREE.Vector3[] = [];
+      let within = true;
+      for (let i = 0; i < loop.points.length && within; i += 3) {
+        const w = p.set(loop.points[i], loop.points[i + 1], loop.points[i + 2]).applyMatrix4(model.matrixWorld).clone();
+        const screen = w.clone().project(this.camera);
+        const t = ((screen.x - a.x) * line.x + (screen.y - a.y) * line.y) / span;
+        within = t >= -0.01 && t <= 1.01 && screen.z < 1;
+        world.push(w);
+      }
+      if (within) kept.push(...world);
+    }
+    if (kept.length === 0) return null;
+    const centre = kept.reduce((sum, w) => sum.add(w), new THREE.Vector3()).divideScalar(kept.length);
+    const reach = Math.max(...kept.map((w) => w.distanceTo(centre)));
+    const origin = model.worldToLocal(centre.clone());
+    return {
+      origin: origin.toArray() as Triple,
+      normal: local.normal.toArray() as Triple,
+      radius: Math.round((reach * 1.08 + 0.5) * 10) / 10,
+    };
   }
 
   /**
@@ -1091,8 +1440,15 @@ export class ModelScene {
     this.canvas.removeEventListener('pointerleave', this.drillLeave);
     this.canvas.removeEventListener('pointerdown', this.orientDown);
     this.canvas.removeEventListener('pointerup', this.orientUp);
+    this.canvas.removeEventListener('pointerdown', this.knifeDown);
+    this.canvas.removeEventListener('pointermove', this.knifeMove);
+    this.canvas.removeEventListener('pointerup', this.knifeUp);
+    cancelAnimationFrame(this.cutFrame);
     this.gizmo.dispose();
+    this.cutGizmo.dispose();
     this.clearModel();
+    this.knifeLine.geometry.dispose();
+    (this.knifeLine.material as THREE.Material).dispose();
     for (const mesh of [this.cap, this.ring]) {
       mesh.geometry.dispose();
       (mesh.material as THREE.Material).dispose();
@@ -1109,10 +1465,11 @@ export class ModelScene {
    */
   setBrush(brush: { radius: number; part: number; onstroke: () => void } | null) {
     this.brush = brush;
-    this.controls.mouseButtons = brush
-      ? { LEFT: -1 as THREE.MOUSE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
+    this.controls.mouseButtons =
+      brush || this.knife
+        ? { LEFT: -1 as THREE.MOUSE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
       : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
-    this.canvas.style.cursor = brush || this.drill || this.measure ? 'crosshair' : '';
+    this.canvas.style.cursor = brush || this.drill || this.measure || this.knife ? 'crosshair' : '';
     if (!brush) {
       this.stroking = false;
       this.ring.visible = false;
@@ -1223,7 +1580,7 @@ export class ModelScene {
    */
   setDrill(drill: { diameter: number; depth: number; onhole: (hole: Hole) => void } | null) {
     this.drill = drill;
-    this.canvas.style.cursor = drill || this.brush || this.measure ? 'crosshair' : '';
+    this.canvas.style.cursor = drill || this.brush || this.measure || this.knife ? 'crosshair' : '';
     if (!drill) {
       this.ring.visible = false;
       this.requestRender();
@@ -1508,7 +1865,7 @@ export class ModelScene {
   setMeasure(onchange: ((measure: Measure | null) => void) | null) {
     const was = this.measure;
     this.measure = onchange ? { points: was?.points ?? [], onchange } : null;
-    this.canvas.style.cursor = onchange || this.drill || this.brush ? 'crosshair' : '';
+    this.canvas.style.cursor = onchange || this.drill || this.brush || this.knife ? 'crosshair' : '';
     if (!onchange) was?.onchange(null);
     if (onchange) this.drillLeave();
     this.placeMeasure();
@@ -1718,6 +2075,10 @@ export class ModelScene {
 
   private clearModel() {
     this.clearSplit();
+    this.pieces = null;
+    this.sections.clear();
+    this.cuts = [];
+    this.placeCuts();
     this.setRepair(null);
     this.setRepaired(null);
     this.setHoles([]);
@@ -1763,6 +2124,23 @@ export class ModelScene {
     });
   }
 }
+
+type Triple = [number, number, number];
+
+/** A plane of the Cut mode, in the file's coordinates; it cuts the loops within `radius` mm of `origin`. */
+export interface SceneCut {
+  id: number;
+  origin: Triple;
+  normal: Triple;
+  radius: number;
+}
+
+/** A cut drawn across the model: a plane through the drawn line and the eye. */
+export type KnifeCut = Omit<SceneCut, 'id'>;
+
+/** Discs and sections of the cuts, and the one picked. */
+const CUT_COLOR = 0xf59e0b;
+const CUT_SELECTED = 0xffd60a;
 
 /** Inner wall of the hollowing, when its cavities are not shown. */
 const HOLLOW_COLOR = 0xd9a066;
