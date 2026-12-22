@@ -92,14 +92,14 @@ struct Node {
 }
 
 /// Bounding volume hierarchy over the triangles.
-struct Tree<'a> {
+pub(crate) struct Tree<'a> {
     tris: &'a [[[f64; 3]; 3]],
     nodes: Vec<Node>,
     order: Vec<u32>,
 }
 
 impl<'a> Tree<'a> {
-    fn of(tris: &'a [[[f64; 3]; 3]]) -> Tree<'a> {
+    pub(crate) fn of(tris: &'a [[[f64; 3]; 3]]) -> Tree<'a> {
         let centres: Vec<[f64; 3]> = tris
             .iter()
             .map(|t| [0, 1, 2].map(|a| (t[0][a] + t[1][a] + t[2][a]) / 3.0))
@@ -154,8 +154,15 @@ impl<'a> Tree<'a> {
     }
 
     /// Calls `hit` with the distance along the ray to each triangle it meets (but
-    /// `skip`), up to `limit`; `hit` returns the new limit.
-    fn walk(&self, from: Vec3d, d: Vec3d, skip: usize, mut limit: f64, mut hit: impl FnMut(f64) -> f64) {
+    /// `skip`) and that triangle, up to `limit`; `hit` returns the new limit.
+    pub(crate) fn walk(
+        &self,
+        from: Vec3d,
+        d: Vec3d,
+        skip: usize,
+        mut limit: f64,
+        mut hit: impl FnMut(f64, usize) -> f64,
+    ) {
         let inv = d.map(|c| 1.0 / c);
         let mut stack = vec![0usize];
         while let Some(n) = stack.pop() {
@@ -176,7 +183,7 @@ impl<'a> Tree<'a> {
                 if let Some(t) = crossing(&self.tris[i as usize], from, d)
                     && t <= limit
                 {
-                    limit = hit(t);
+                    limit = hit(t, i as usize);
                 }
             }
         }
@@ -185,7 +192,7 @@ impl<'a> Tree<'a> {
     /// Distance to the nearest triangle along the ray, if it meets one.
     fn first(&self, from: Vec3d, d: Vec3d, skip: usize) -> Option<f64> {
         let mut best = f64::INFINITY;
-        self.walk(from, d, skip, f64::INFINITY, |t| {
+        self.walk(from, d, skip, f64::INFINITY, |t, _| {
             best = best.min(t);
             best
         });
@@ -195,7 +202,7 @@ impl<'a> Tree<'a> {
     /// Times the ray crosses the surface, hits closer than `same` counted once.
     fn crossings(&self, from: Vec3d, d: Vec3d, skip: usize, same: f64) -> usize {
         let mut all = Vec::new();
-        self.walk(from, d, skip, f64::INFINITY, |t| {
+        self.walk(from, d, skip, f64::INFINITY, |t, _| {
             all.push(t);
             f64::INFINITY
         });
@@ -220,7 +227,7 @@ fn meets(node: &Node, from: Vec3d, inv: Vec3d, limit: f64) -> bool {
 }
 
 /// Distance along the ray to the triangle, if it meets it ahead (Möller–Trumbore).
-fn crossing(t: &[[f64; 3]; 3], from: Vec3d, d: Vec3d) -> Option<f64> {
+pub(crate) fn crossing(t: &[[f64; 3]; 3], from: Vec3d, d: Vec3d) -> Option<f64> {
     let e1 = sub(t[1], t[0]);
     let e2 = sub(t[2], t[0]);
     let p = cross(d, e2);

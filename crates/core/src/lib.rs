@@ -1,6 +1,7 @@
 //! Core of Open Mesh Organizer: everything that does not need a window.
 
 pub mod archive;
+pub mod cut;
 pub mod db;
 pub mod export;
 pub mod files;
