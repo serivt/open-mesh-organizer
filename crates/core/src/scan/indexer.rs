@@ -26,6 +26,8 @@ const WATCH_DEBOUNCE: Duration = Duration::from_millis(1500);
 /// Focus-triggered rescans are skipped if a full scan happened this recently.
 const RESCAN_MIN_INTERVAL: Duration = Duration::from_secs(30);
 const MISSING_RETENTION_SECS: i64 = 30 * 24 * 3600;
+/// How long models just written are waited for, to group them once indexed.
+const GROUP_WAIT: Duration = Duration::from_secs(60);
 
 /// How the indexer reports back. Implemented by the Tauri shell.
 pub trait Events: Send + Sync + 'static {
@@ -38,6 +40,7 @@ enum Msg {
     ScanAll { only_if_stale: bool },
     RootRemoved(i64),
     FsChanged(Vec<PathBuf>),
+    Group(String, Vec<PathBuf>),
     Done(JobResult),
 }
 
@@ -93,6 +96,7 @@ impl Indexer {
             changed: false,
             last_notify: Instant::now(),
             last_full_scan: None,
+            groups: Vec::new(),
         };
         thread::Builder::new()
             .name("omo-indexer".into())
@@ -114,6 +118,13 @@ impl Indexer {
     /// Rescans everything unless a full scan ran in the last few seconds.
     pub fn scan_all_if_stale(&self) {
         self.tx.send(Msg::ScanAll { only_if_stale: true }).ok();
+    }
+
+    /// Groups the models at `paths` under `name` once they are indexed (models the
+    /// app just wrote, such as the pieces of a cut model); nothing happens if they
+    /// are not in a root.
+    pub fn group_when_indexed(&self, name: String, paths: Vec<PathBuf>) {
+        self.tx.send(Msg::Group(name, paths)).ok();
     }
 
     /// Call after the root's rows were deleted, to stop watching it.
@@ -140,6 +151,9 @@ struct State {
     changed: bool,
     last_notify: Instant,
     last_full_scan: Option<Instant>,
+    /// Models to group once they are indexed: the group's name, their paths and
+    /// when they were asked for.
+    groups: Vec<(String, Vec<PathBuf>, Instant)>,
 }
 
 impl State {
@@ -169,6 +183,10 @@ impl State {
                     }
                     Msg::RootRemoved(id) => self.unwatch(id),
                     Msg::FsChanged(paths) => dirty.extend(self.roots_for(&paths)),
+                    Msg::Group(name, paths) => {
+                        dirty.extend(self.roots_for(&paths));
+                        self.groups.push((name, paths, Instant::now()));
+                    }
                 }
             }
 
@@ -186,6 +204,9 @@ impl State {
                 if let Err(e) = self.scan(id) {
                     eprintln!("scan of root {id} failed: {e}");
                 }
+            }
+            if !self.groups.is_empty() {
+                self.group_indexed();
             }
             self.notify();
         }
@@ -218,6 +239,22 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    /// Makes the groups whose models are all indexed by now; drops those waited for too long.
+    fn group_indexed(&mut self) {
+        let waiting = std::mem::take(&mut self.groups);
+        for (name, paths, since) in waiting {
+            let ids: Option<Vec<i64>> = paths.iter().map(|p| self.db.file_at(p).ok().flatten()).collect();
+            match ids {
+                Some(ids) => match self.db.create_group(&name, &ids) {
+                    Ok(_) => self.changed = true,
+                    Err(e) => eprintln!("cannot group {name}: {e}"),
+                },
+                None if since.elapsed() < GROUP_WAIT => self.groups.push((name, paths, since)),
+                None => {}
+            }
+        }
     }
 
     fn dispatch(&self, job: Job) {
@@ -459,6 +496,25 @@ mod tests {
         // Notified at least once; give the throttled notification time to land.
         thread::sleep(NOTIFY_INTERVAL * 2);
         assert!(events.changes.load(Ordering::SeqCst) > 0);
+
+        // Models the app writes are grouped once indexed.
+        let pieces = [models.join("a part 1.stl"), models.join("a part 2.stl")];
+        for p in &pieces {
+            fs::write(p, stl).unwrap();
+        }
+        _indexer.group_when_indexed("a".into(), pieces.to_vec());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let groups = reader.groups().unwrap();
+            if groups.iter().any(|g| g.name == "a" && g.count == 2) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the pieces were not grouped: {groups:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
         // Best effort: the indexer thread keeps the database open for the rest of
         // the process, and Windows refuses to delete open files.
         let _ = fs::remove_dir_all(&dir);

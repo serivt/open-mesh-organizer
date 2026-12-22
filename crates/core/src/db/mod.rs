@@ -878,6 +878,29 @@ impl Db {
         Ok(build_tree(&counts, &archives))
     }
 
+    /// The model on disk at `path` (not inside an archive), if a root holds it.
+    pub fn file_at(&self, path: &Path) -> Result<Option<i64>> {
+        for root in self.roots()? {
+            let Ok(rel) = path.strip_prefix(&root.path) else {
+                continue;
+            };
+            let parts: Option<Vec<&str>> = rel.components().map(|c| c.as_os_str().to_str()).collect();
+            let Some(parts) = parts else { continue };
+            let id = self
+                .conn
+                .query_row(
+                    "SELECT id FROM files WHERE root_id = ?1 AND rel_path = ?2 AND status != 3",
+                    params![root.id, parts.join("/")],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if id.is_some() {
+                return Ok(id);
+            }
+        }
+        Ok(None)
+    }
+
     /// Where a model that is currently on disk can be read from.
     pub fn file_location(&self, id: i64) -> Result<Option<Location>> {
         self.conn
