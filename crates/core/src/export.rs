@@ -69,7 +69,56 @@ const LIP: f32 = 0.3;
 /// Not a cavity's wall, in the tags kept beside the triangles; cavity `k` is `k + 1`.
 const SOLID: u32 = 0;
 
+/// The model with the changes made, before it is scaled and turned: its triangles,
+/// the tag of each (`SOLID` or a cavity), the volume of each cavity and how many
+/// holes could not be cut.
+struct Prepared {
+    tris: Vec<Triangle>,
+    tags: Vec<u32>,
+    volumes: Vec<f64>,
+    failed: usize,
+}
+
 pub fn apply(src: &dyn TriangleSource, edits: &Edits) -> Saved {
+    let Prepared {
+        mut tris,
+        tags,
+        volumes,
+        failed,
+    } = prepare(src, edits);
+    place(&mut tris, edits.scale, edits.rotation);
+    // The model's own surface first, then each cavity's wall in a run.
+    let mut order: Vec<usize> = (0..tris.len()).collect();
+    order.sort_by_key(|&t| tags[t]);
+    let mut mesh = Mesh::default();
+    let mut notes = crate::sidecar::Notes {
+        wall: edits.hollow.as_ref().map(|h| h.wall),
+        cavities: Vec::new(),
+        holes: edits.holes.len() - failed,
+    };
+    let mut run_tag = SOLID;
+    for (i, &t) in order.iter().enumerate() {
+        mesh.push(&tris[t]);
+        let tag = tags[t];
+        if tag == SOLID {
+            continue;
+        }
+        if tag != run_tag {
+            run_tag = tag;
+            notes.cavities.push(crate::sidecar::CavityNote {
+                volume: volumes[tag as usize - 1],
+                start: i as u32,
+                count: 0,
+            });
+        }
+        if let Some(run) = notes.cavities.last_mut() {
+            run.count += 1;
+        }
+    }
+    Saved { mesh, notes, failed }
+}
+
+fn prepare(src: &dyn TriangleSource, edits: &Edits) -> Prepared {
     let mut all: Vec<Triangle> = Vec::with_capacity(src.triangle_count());
     src.for_each_triangle(&mut |t| all.push(*t));
     // The model's own surface, and the walls of the cavities it had.
@@ -129,37 +178,86 @@ pub fn apply(src: &dyn TriangleSource, edits: &Edits) -> Saved {
     } else {
         cut_holes(&mut tris, &mut tags, &edits.holes)
     };
-    place(&mut tris, edits.scale, edits.rotation);
+    Prepared {
+        tris,
+        tags,
+        volumes,
+        failed,
+    }
+}
 
-    // The model's own surface first, then each cavity's wall in a run.
-    let mut order: Vec<usize> = (0..tris.len()).collect();
-    order.sort_by_key(|&t| tags[t]);
-    let mut mesh = Mesh::default();
-    let mut notes = crate::sidecar::Notes {
-        wall: edits.hollow.as_ref().map(|h| h.wall),
-        cavities: Vec::new(),
-        holes: edits.holes.len() - failed,
-    };
-    let mut run_tag = SOLID;
-    for (i, &t) in order.iter().enumerate() {
-        mesh.push(&tris[t]);
-        let tag = tags[t];
-        if tag == SOLID {
-            continue;
-        }
-        if tag != run_tag {
-            run_tag = tag;
-            notes.cavities.push(crate::sidecar::CavityNote {
-                volume: volumes[tag as usize - 1],
-                start: i as u32,
-                count: 0,
-            });
-        }
-        if let Some(run) = notes.cavities.last_mut() {
-            run.count += 1;
+/// Pieces of the model cut apart, scaled (mm) but not turned, and what each cut did.
+pub struct Parts {
+    pub pieces: Vec<Vec<Triangle>>,
+    pub cuts: Vec<crate::cut::Outcome>,
+    /// Holes that could not be cut.
+    pub failed: usize,
+}
+
+/// The model with the changes made, scaled and cut by `cuts` (in the file's
+/// coordinates; their sizes in mm).
+pub fn parts(
+    src: &dyn TriangleSource,
+    edits: &Edits,
+    cuts: &[crate::cut::Cut],
+    fit: crate::cut::Fit,
+) -> Parts {
+    let Prepared { mut tris, failed, .. } = prepare(src, edits);
+    let s = edits.scale;
+    let mirrored = s.iter().filter(|&&s| s < 0.0).count() % 2 == 1;
+    for t in &mut tris {
+        *t = t.map(|v| [0, 1, 2].map(|a| v[a] * s[a]));
+        if mirrored {
+            t.swap(1, 2);
         }
     }
-    Saved { mesh, notes, failed }
+    // A plane's normal scales by the inverse.
+    let scaled: Vec<crate::cut::Cut> = cuts
+        .iter()
+        .map(|c| crate::cut::Cut {
+            origin: [0, 1, 2].map(|a| c.origin[a] * s[a]),
+            normal: [0, 1, 2].map(|a| c.normal[a] / s[a]),
+            ..*c
+        })
+        .collect();
+    let cut = crate::cut::cut(tris, &scaled, fit);
+    Parts {
+        pieces: cut.pieces,
+        cuts: cut.cuts,
+        failed,
+    }
+}
+
+/// Space left between pieces laid out side by side, mm.
+const SPACING: f32 = 5.0;
+
+/// Each piece turned by `rotation` and rested on the bed; laid out in a row along X
+/// when `row`, each centred over the origin otherwise.
+pub fn lay_out(pieces: &mut [Vec<Triangle>], rotation: Vec3, row: bool) {
+    for piece in pieces.iter_mut() {
+        place(piece, [1.0; 3], rotation);
+    }
+    if !row {
+        return;
+    }
+    let widths: Vec<(f32, f32)> = pieces
+        .iter()
+        .map(|p| {
+            p.iter()
+                .flatten()
+                .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v[0]), hi.max(v[0])))
+        })
+        .collect();
+    let total: f32 =
+        widths.iter().map(|(lo, hi)| hi - lo).sum::<f32>() + SPACING * (pieces.len().max(1) - 1) as f32;
+    let mut x = -total / 2.0;
+    for (piece, (lo, hi)) in pieces.iter_mut().zip(widths) {
+        let shift = x - lo;
+        for v in piece.iter_mut().flatten() {
+            v[0] += shift;
+        }
+        x += hi - lo + SPACING;
+    }
 }
 
 /// Corners closer than this (mm) are one: the cavity walls are traced through a
@@ -507,29 +605,55 @@ pub fn write_obj(mesh: &Mesh) -> Vec<u8> {
 
 /// 3MF: one object in millimetres, in a zip with its entries stored uncompressed.
 pub fn write_3mf(mesh: &Mesh) -> Vec<u8> {
+    write_3mf_objects(&[mesh], None)
+}
+
+/// 3MF with each mesh an object of its own, named `{name} {n}` when `name` is given.
+pub fn write_3mf_objects(meshes: &[&Mesh], name: Option<&str>) -> Vec<u8> {
     use std::fmt::Write;
-    let (vertices, faces) = indexed(mesh);
-    let mut model = String::with_capacity(vertices.len() * 48 + faces.len() * 40);
+    let mut model = String::with_capacity(meshes.iter().map(|m| m.positions.len() * 12).sum());
     model.push_str(concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
         "<model unit=\"millimeter\" xml:lang=\"en-US\" ",
         "xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n",
-        "<resources><object id=\"1\" type=\"model\"><mesh><vertices>\n"
+        "<resources>\n"
     ));
-    for v in &vertices {
-        let _ = writeln!(model, "<vertex x=\"{}\" y=\"{}\" z=\"{}\"/>", v[0], v[1], v[2]);
+    for (i, mesh) in meshes.iter().enumerate() {
+        let (vertices, faces) = indexed(mesh);
+        let id = i + 1;
+        match name {
+            Some(name) => {
+                let name = name
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('"', "&quot;");
+                let _ = writeln!(
+                    model,
+                    "<object id=\"{id}\" type=\"model\" name=\"{name} {id}\"><mesh><vertices>"
+                );
+            }
+            None => {
+                let _ = writeln!(model, "<object id=\"{id}\" type=\"model\"><mesh><vertices>");
+            }
+        }
+        for v in &vertices {
+            let _ = writeln!(model, "<vertex x=\"{}\" y=\"{}\" z=\"{}\"/>", v[0], v[1], v[2]);
+        }
+        model.push_str("</vertices><triangles>\n");
+        for f in &faces {
+            let _ = writeln!(
+                model,
+                "<triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>",
+                f[0], f[1], f[2]
+            );
+        }
+        model.push_str("</triangles></mesh></object>\n");
     }
-    model.push_str("</vertices><triangles>\n");
-    for f in &faces {
-        let _ = writeln!(
-            model,
-            "<triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>",
-            f[0], f[1], f[2]
-        );
+    model.push_str("</resources>\n<build>");
+    for i in 0..meshes.len() {
+        let _ = write!(model, "<item objectid=\"{}\"/>", i + 1);
     }
-    model.push_str(
-        "</triangles></mesh></object></resources>\n<build><item objectid=\"1\"/></build>\n</model>\n",
-    );
+    model.push_str("</build>\n</model>\n");
     let types = concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
         "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">",
@@ -804,5 +928,57 @@ mod tests {
         let mut z = f32::MIN;
         obj.for_each_triangle(&mut |t| z = z.max(t[0][2]));
         assert!((z - 10.0).abs() < 1e-4, "{z}");
+    }
+
+    #[test]
+    fn cut_pieces_are_scaled_and_laid_out_in_a_row() {
+        let mut mesh = Mesh::default();
+        cube(&mut mesh, 0.0, 10.0, false);
+        let edits = Edits {
+            scale: [2.0, 1.0, 1.0],
+            ..Edits::default()
+        };
+        // A plane square to X through the middle of the file's cube.
+        let cut = crate::cut::Cut {
+            origin: [5.0, 5.0, 5.0],
+            normal: [1.0, 0.0, 0.0],
+            radius: 100.0,
+            connector: crate::cut::Connector {
+                shape: crate::cut::Shape::None,
+                diameter: 4.0,
+                length: 3.0,
+                side: crate::cut::PinSide::Smaller,
+            },
+        };
+        let mut parts = parts(&mesh, &edits, &[cut], crate::cut::Fit::default());
+        assert_eq!(parts.pieces.len(), 2);
+        // Scaled to 20 mm along X, each half is 10 by 10 by 10.
+        for p in &parts.pieces {
+            assert!((crate::cut::volume(p) - 1000.0).abs() < 0.1);
+        }
+        lay_out(&mut parts.pieces, [0.0; 3], true);
+        let xs: Vec<f32> = parts.pieces.iter().flatten().flatten().map(|v| v[0]).collect();
+        let (lo, hi) = xs
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+        assert!(
+            (hi - lo - 25.0).abs() < 1e-3 && (hi + lo).abs() < 1e-3,
+            "{lo} {hi}"
+        );
+        let meshes: Vec<Mesh> = parts
+            .pieces
+            .iter()
+            .map(|p| {
+                let mut m = Mesh::default();
+                p.iter().for_each(|t| m.push(t));
+                m
+            })
+            .collect();
+        let bytes = write_3mf_objects(&meshes.iter().collect::<Vec<_>>(), Some("Cube"));
+        let back = crate::mesh::threemf::parse(&bytes).unwrap();
+        assert_eq!(
+            back.mesh.triangle_count(),
+            parts.pieces.iter().map(Vec::len).sum::<usize>()
+        );
     }
 }
