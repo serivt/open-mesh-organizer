@@ -8,6 +8,7 @@ import type { MeshData } from './meshData';
 import { TriangleGrid } from './triangleGrid';
 import { FILM, pool, type Pooling, type PoolSpot } from './pooling';
 import type { Survey } from './orient';
+import { borderCuts, type BorderCut } from './borderCuts';
 import { sectionLoops, type SectionLoop } from './section';
 
 /** Same viewing direction as the CPU thumbnails, so the first view matches. */
@@ -1541,6 +1542,13 @@ export class ModelScene {
     } else if (this.brushAt) {
       this.brushStep();
     }
+  }
+
+  /** The borders between the segment parts as painted now (each part through `merges`), as cuts. */
+  segmentBorderCuts(merges: number[]): { cuts: BorderCut[]; bent: number } | null {
+    const positions = this.body?.geometry.getAttribute('position')?.array as Float32Array | undefined;
+    if (!positions || !this.segments) return null;
+    return borderCuts(positions, Array.from(this.segments, (l) => merges[l] ?? l));
   }
 
   /** The part of each triangle as painted so far (the labels given to `setSegments`, changed in place). */

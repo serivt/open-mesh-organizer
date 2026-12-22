@@ -160,6 +160,8 @@
     /** Why the cuts could not be closed, if they could not. */
     splitError: string | null;
     onsplit: (mode: 'none' | 'apart' | 'together') => void;
+    /** The borders between the parts made into cuts of the Cut mode. */
+    onbordercuts: () => void;
     onsplitdistance: (value: number) => void;
     onsplitsolo: (part: number | null) => void;
     onunsegment: () => void;
@@ -301,6 +303,7 @@
     splitCurved,
     splitError,
     onsplit,
+    onbordercuts,
     onsplitdistance,
     onsplitsolo,
     onunsegment,
@@ -1527,6 +1530,13 @@
               : 'Turn the parts into separate objects, cuts closed, and move them apart'}
           >
             {split === 'none' ? 'Split' : split === 'apart' ? 'Bring together' : 'Separate'}
+          </button>
+          <button
+            onclick={onbordercuts}
+            disabled={segmentParts.length < 2}
+            title="A cut on a plane along each border between the parts, in the Cut mode, to give them connectors and save them as pieces"
+          >
+            Cut at the borders
           </button>
           {#if split === 'apart'}
             <label class="row" title="How far each part moves out from the centre">

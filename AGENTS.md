@@ -153,7 +153,7 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     never slows down startup. The layer preview (`LayerSlider.svelte`, on the scene)
     only clips the model at a height and fills the section through stencil parity,
     which does not depend on winding; it is not slicing. Floating actions on the scene
-    (`ViewerTools.svelte`: Model, Repair, Thickness, Hollow, Fill Cavity, Drill Holes, Segment (with its Cut mode: `setCuts`, `setKnife` for a line drawn across the model, `section.ts` for the section shown live, `setSplitPieces`),
+    (`ViewerTools.svelte`: Model, Repair, Thickness, Hollow, Fill Cavity, Drill Holes, Segment (with its Cut mode: `setCuts`, `setKnife` for a line drawn across the model, `section.ts` for the section shown live, `setSplitPieces`, and `borderCuts.ts` turning the borders between parts into cuts),
     Orient, and Save, which opens `SaveDialog.svelte`) pick what `ViewerPanel.svelte`
     shows (locks for the scale and the turn sit in its headings and in
     `QuickTools.svelte` under the layer slider, with undo and redo of the viewer's

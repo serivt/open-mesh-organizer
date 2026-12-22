@@ -928,16 +928,34 @@
     cutHint = null;
     remember();
     const id = nextCut++;
-    const connector = {
+    cuts = [...cuts, { id, ...cut, connector: newConnector() }];
+    pickedCut = id;
+  }
+
+  /** A connector as last set, for a new cut. */
+  function newConnector(): PlaneCut['connector'] {
+    return {
       shape: settings.cutShape,
       diameter: settings.cutDiameter,
       length: settings.cutLength,
-      side: 'smaller' as const,
+      side: 'smaller',
       pair: false,
       at: null,
     };
-    cuts = [...cuts, { id, ...cut, connector }];
-    pickedCut = id;
+  }
+
+  /** The borders between the parts found, as cuts on planes in the Cut mode. */
+  function cutAtBorders() {
+    const found = scene?.segmentBorderCuts(segmentMerges);
+    if (!found) return;
+    const bent = found.bent > 0 ? `${found.bent} ${found.bent === 1 ? 'border bends' : 'borders bend'} too much for a plane and got no cut.` : null;
+    if (found.cuts.length > 0) {
+      remember();
+      cuts = [...cuts, ...found.cuts.map((c) => ({ id: nextCut++, ...c, connector: newConnector() }))];
+      pickedCut = null;
+    }
+    segmentMode = 'cut';
+    cutHint = found.cuts.length === 0 ? (bent ?? 'The parts share no border.') : bent;
   }
 
   /** The arrows let go of a cut: it stays where they left it. */
@@ -1815,6 +1833,7 @@
       {splitCurved}
       {splitError}
       onsplit={openSplit}
+      onbordercuts={cutAtBorders}
       {segmentMode}
       onsegmentmode={(mode) => (segmentMode = mode)}
       cut={{
