@@ -8,6 +8,8 @@
     picked: number | null;
     /** A line is being drawn across the model. */
     drawing: boolean;
+    /** The picked cut's pin is being put where the next click on its plane is. */
+    placing: boolean;
     /** Why the last line made no cut. */
     hint: string | null;
     gizmo: 'move' | 'turn';
@@ -24,6 +26,7 @@
 
   export interface CutActions {
     ondraw: (on: boolean) => void;
+    onplace: (on: boolean) => void;
     onpick: (id: number | null) => void;
     onchange: (id: number, patch: Partial<Omit<PlaneCut, 'id'>>) => void;
     ondelete: (id: number) => void;
@@ -611,7 +614,9 @@
     const result = cut.result;
     if (!result || cut.stale) return [];
     const lines: string[] = [];
-    const idle = result.outcomes.flatMap((o, i) => (o.faces === 0 ? [i + 1] : []));
+    // Outcomes come for the cuts ticked, in order.
+    const numbers = cut.cuts.flatMap((c, i) => (c.off ? [] : [i + 1]));
+    const idle = result.outcomes.flatMap((o, i) => (o.faces === 0 ? [numbers[i]] : []));
     if (idle.length > 0) {
       lines.push(
         `${idle.length === 1 ? 'Cut' : 'Cuts'} ${idle.join(', ')} ${idle.length === 1 ? 'cuts' : 'cut'} nothing: its disc must take in a whole loop of a part, and the part must come off.`,
@@ -727,7 +732,13 @@
       <h4 class="parts-heading">Cuts ({cut.cuts.length})</h4>
       <ul class="cavities">
         {#each cut.cuts as c, i (c.id)}
-          <li class="part cut-item" class:picked={c.id === cut.picked}>
+          <li class="part cut-item" class:picked={c.id === cut.picked} class:off={c.off}>
+            <input
+              type="checkbox"
+              checked={!c.off}
+              onchange={(e) => cutActions.onchange(c.id, { off: !e.currentTarget.checked })}
+              title="Cut here (unticked, the cut is kept but left out)"
+            />
             <button
               class="cut-name"
               onclick={() => cutActions.onpick(c.id === cut.picked ? null : c.id)}
@@ -840,6 +851,37 @@
               <span class="unit">mm</span>
             </span>
           </label>
+          <label
+            class="check"
+            title="Two on each face, as far apart as it allows, so the pieces cannot turn; one where there is no room for two"
+          >
+            <input
+              type="checkbox"
+              checked={connector.pair}
+              onchange={(e) => cutActions.onchange(id, { connector: { ...connector, pair: e.currentTarget.checked } })}
+            />
+            <span>Two {connector.shape === 'magnet' ? 'magnets' : 'pins'}</span>
+          </label>
+          <div class="row" title="Where on the face it goes; by itself, the widest spot of the face">
+            <span>Place</span>
+            <span class="value">
+              <button
+                class:on={cut.placing}
+                aria-pressed={cut.placing}
+                onclick={() => cutActions.onplace(!cut.placing)}
+                title="Click on the cut's disc where it should go (Esc stops)"
+              >
+                {cut.placing ? 'Click on the disc…' : connector.at ? 'Move' : 'Pick'}
+              </button>
+              {#if connector.at}
+                <button onclick={() => cutActions.onchange(id, { connector: { ...connector, at: null } })} title="Back to the widest spot of the face">
+                  Auto
+                </button>
+              {:else if !cut.placing}
+                <span class="unit">widest spot</span>
+              {/if}
+            </span>
+          </div>
           {#if connector.shape !== 'magnet'}
             <label class="row" title="The piece the pin stands on; the other gets the socket">
               <span>Pin on</span>
@@ -908,7 +950,7 @@
       <button
         class="primary"
         onclick={cutActions.onbuild}
-        disabled={cut.busy}
+        disabled={cut.busy || cut.cuts.every((c) => c.off)}
         title="Cut the model into pieces, with the connectors, as they would be saved"
       >
         {cut.busy ? 'Cutting…' : 'Cut into pieces'}

@@ -282,6 +282,10 @@ export interface Connector {
   /** How far the pin goes into the other piece, or how thick the magnet is, mm. */
   length: number;
   side: PinSide;
+  /** Two on each face, as far apart as it allows, so the pieces cannot turn. */
+  pair: boolean;
+  /** Where on the face (file's coordinates, onto the plane), or null for its widest spot. */
+  at: [number, number, number] | null;
 }
 
 /**
@@ -294,6 +298,8 @@ export interface PlaneCut {
   normal: [number, number, number];
   radius: number;
   connector: Connector;
+  /** Kept in the list but left out of the cutting. */
+  off?: boolean;
 }
 
 /** How the pieces fit: room around a pin in its socket and material taken off between the faces, mm. */
@@ -305,7 +311,7 @@ export interface CutFit {
 /** What `cut/{id}` is sent: the changes to cut and the cuts. */
 export interface CutPlan {
   edits: SaveEdits;
-  cuts: Omit<PlaneCut, 'id'>[];
+  cuts: Omit<PlaneCut, 'id' | 'off'>[];
   fit: CutFit;
 }
 

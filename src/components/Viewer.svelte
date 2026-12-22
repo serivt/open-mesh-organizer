@@ -202,6 +202,8 @@
   let nextCut = 1;
   /** Drawing a cut with a line across the model, and why the last line made none. */
   let drawingCut = $state(false);
+  /** Putting the picked cut's pin where the next click on its disc is. */
+  let placingPin = $state(false);
   let cutHint = $state<string | null>(null);
   let cutGizmo = $state<'move' | 'turn'>('move');
   /** The pieces as Rust last cut them, for the plan of that moment (`for`). */
@@ -680,6 +682,7 @@
     if (on) {
       painting = false;
       drawingCut = false;
+      placingPin = false;
     }
   }
 
@@ -872,6 +875,7 @@
     untrack(() => {
       if (tool === 'segment') split = 'none';
       drawingCut = false;
+      placingPin = false;
       painting = false;
     });
   });
@@ -885,8 +889,24 @@
     const on = cutting;
     const list = cuts;
     const picked = pickedCut;
-    untrack(() => scene)?.setCuts(on ? list : [], picked, on ? moveCut : null);
+    const shown = list.map((c) => ({
+      ...c,
+      pin: c.connector.shape !== 'none' && c.connector.at ? { at: c.connector.at, width: c.connector.diameter } : null,
+    }));
+    untrack(() => scene)?.setCuts(on ? shown : [], picked, on ? moveCut : null);
   });
+
+  $effect(() => {
+    const on = placingPin && cutting && pickedCut !== null && split === 'none';
+    untrack(() => scene)?.setPinPlacer(on ? pinPlaced : null);
+  });
+
+  /** A click on the picked cut's disc: its pin goes there. */
+  function pinPlaced(at: [number, number, number]) {
+    placingPin = false;
+    const picked = cuts.find((c) => c.id === pickedCut);
+    if (picked) changeCut(picked.id, { connector: { ...picked.connector, at } });
+  }
 
   $effect(() => {
     const mode = cutGizmo;
@@ -913,6 +933,8 @@
       diameter: settings.cutDiameter,
       length: settings.cutLength,
       side: 'smaller' as const,
+      pair: false,
+      at: null,
     };
     cuts = [...cuts, { id, ...cut, connector }];
     pickedCut = id;
@@ -921,7 +943,12 @@
   /** The arrows let go of a cut: it stays where they left it. */
   function moveCut(id: number, origin: [number, number, number], normal: [number, number, number]) {
     remember();
-    cuts = cuts.map((c) => (c.id === id ? { ...c, origin, normal } : c));
+    cuts = cuts.map((c) => {
+      if (c.id !== id) return c;
+      // The pin's spot goes along with the cut.
+      const at = c.connector.at?.map((v, a) => v + origin[a] - c.origin[a]) as [number, number, number] | undefined;
+      return { ...c, origin, normal, connector: { ...c.connector, at: at ?? null } };
+    });
   }
 
   function changeCut(id: number, patch: Partial<Omit<PlaneCut, 'id'>>) {
@@ -1000,6 +1027,7 @@
       splitDistance = Math.round(diagonal * 0.15);
       painting = false;
       drawingCut = false;
+      placingPin = false;
       // Into objects first, in place, so they glide apart from there.
       split = 'together';
       requestAnimationFrame(() => (split = mode));
@@ -1269,6 +1297,7 @@
     cuts = [];
     pickedCut = null;
     drawingCut = false;
+    placingPin = false;
     cutHint = null;
     cutResult = null;
     cutError = null;
@@ -1340,7 +1369,7 @@
   const cutPlan = $derived.by(
     (): CutPlan => ({
       edits: saveEdits,
-      cuts: cuts.map(({ id, ...cut }) => cut),
+      cuts: cuts.filter((c) => !c.off).map(({ id, off, ...cut }) => cut),
       fit: { clearance: settings.cutClearance, gap: settings.cutGap },
     }),
   );
@@ -1451,9 +1480,10 @@
     if (e.key === 'Escape' && measuring) {
       e.preventDefault();
       setMeasuring(false);
-    } else if (e.key === 'Escape' && drawingCut) {
+    } else if (e.key === 'Escape' && (drawingCut || placingPin)) {
       e.preventDefault();
       drawingCut = false;
+      placingPin = false;
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && cutting && pickedCut !== null && split === 'none') {
       e.preventDefault();
       deleteCut(pickedCut);
@@ -1791,6 +1821,7 @@
         cuts,
         picked: pickedCut,
         drawing: drawingCut,
+        placing: placingPin,
         hint: cutHint,
         gizmo: cutGizmo,
         printer: settings.cutPrinter,
@@ -1805,9 +1836,18 @@
         ondraw: (on) => {
           if (on) setMeasuring(false);
           drawingCut = on;
+          placingPin = false;
           cutHint = null;
         },
-        onpick: (id) => (pickedCut = id),
+        onplace: (on) => {
+          if (on) setMeasuring(false);
+          placingPin = on;
+          drawingCut = false;
+        },
+        onpick: (id) => {
+          pickedCut = id;
+          placingPin = false;
+        },
         onchange: changeCut,
         ondelete: deleteCut,
         ongizmo: (mode) => (cutGizmo = mode),
@@ -1871,7 +1911,7 @@
       changes={saveChanges}
       overReason={saveOverReason}
       onsave={save}
-      cuts={cuts.length}
+      cuts={cutPlan.cuts.length}
       onsaveparts={saveCut}
       onclose={() => (saving = false)}
     />

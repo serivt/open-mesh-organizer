@@ -158,6 +158,9 @@ export class ModelScene {
   private knife: ((cut: KnifeCut | null) => void) | null = null;
   private knifeFrom: THREE.Vector2 | null = null;
   private knifeLine: THREE.Line;
+  /** Putting the picked cut's pin: a click on its plane, from `placeFrom` (pixels). */
+  private placer: ((at: Triple) => void) | null = null;
+  private placeFrom: THREE.Vector2 | null = null;
   /** Turn of the model on screen, about its centre; the file is never changed. */
   private rotation = new THREE.Quaternion();
   /** Rings to turn the model with the pointer, on `pivot` at the model's centre. */
@@ -262,6 +265,8 @@ export class ModelScene {
     canvas.addEventListener('pointerdown', this.knifeDown);
     canvas.addEventListener('pointermove', this.knifeMove);
     canvas.addEventListener('pointerup', this.knifeUp);
+    canvas.addEventListener('pointerdown', this.placeDown);
+    canvas.addEventListener('pointerup', this.placeUp);
 
     this.resize = new ResizeObserver(() => this.fitCanvas());
     this.resize.observe(canvas.parentElement ?? canvas);
@@ -898,11 +903,28 @@ export class ModelScene {
     this.knife = onknife;
     this.knifeFrom = null;
     this.knifeLine.visible = false;
+    this.cutPointer();
+  }
+
+  /**
+   * Putting the picked cut's pin: a click on the model gives `onplace` the point
+   * of the cut's plane under it (file's coordinates); the left button no longer
+   * turns the model. Null stops it.
+   */
+  setPinPlacer(onplace: ((at: Triple) => void) | null) {
+    this.placer = onplace;
+    this.placeFrom = null;
+    this.cutPointer();
+  }
+
+  /** The left button draws or places while a cut needs it, and turns the model otherwise. */
+  private cutPointer() {
+    const busy = this.knife !== null || this.placer !== null;
     this.controls.mouseButtons =
-      onknife || this.brush
+      busy || this.brush
         ? { LEFT: -1 as THREE.MOUSE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
         : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
-    this.canvas.style.cursor = onknife || this.brush || this.drill || this.measure ? 'crosshair' : '';
+    this.canvas.style.cursor = busy || this.brush || this.drill || this.measure ? 'crosshair' : '';
     this.placeCuts();
   }
 
@@ -962,10 +984,11 @@ export class ModelScene {
         const { origin, normal } = this.cutToWorld(cut, model);
         const quaternion = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
         const selected = cut.id === this.selectedCut;
+        const tint = cut.off ? CUT_OFF : CUT_COLOR;
         const disc = new THREE.Mesh(
           new THREE.CircleGeometry(cut.radius, 64),
           new THREE.MeshBasicMaterial({
-            color: CUT_COLOR,
+            color: tint,
             transparent: true,
             opacity: selected ? 0.2 : 0.08,
             side: THREE.DoubleSide,
@@ -982,10 +1005,29 @@ export class ModelScene {
               return new THREE.Vector3(Math.cos(a) * cut.radius, Math.sin(a) * cut.radius, 0);
             }),
           ),
-          new THREE.LineBasicMaterial({ color: CUT_COLOR, transparent: true, opacity: selected ? 0.9 : 0.4 }),
+          new THREE.LineBasicMaterial({ color: tint, transparent: true, opacity: selected ? 0.9 : 0.4 }),
         );
         disc.add(rim);
         this.cutGroup.add(disc);
+        if (cut.pin) {
+          // Where the pin goes, its width on the plane.
+          const at = new THREE.Vector3(...cut.pin.at).applyMatrix4(model.matrixWorld);
+          at.sub(normal.clone().multiplyScalar(at.clone().sub(origin).dot(normal)));
+          const half = cut.pin.width / 2;
+          const mark = new THREE.LineLoop(
+            new THREE.BufferGeometry().setFromPoints(
+              Array.from({ length: 32 }, (_, i) => {
+                const a = (i / 32) * Math.PI * 2;
+                return new THREE.Vector3(Math.cos(a) * half, Math.sin(a) * half, 0);
+              }),
+            ),
+            new THREE.LineBasicMaterial({ color: selected ? CUT_SELECTED : tint, depthTest: false, transparent: true }),
+          );
+          mark.position.copy(at);
+          mark.quaternion.copy(quaternion);
+          mark.renderOrder = 4;
+          this.cutGroup.add(mark);
+        }
 
         // The section: what the disc takes in is cut, the rest is not.
         const inside: number[] = [];
@@ -997,7 +1039,7 @@ export class ModelScene {
           for (let i = 0; i < points.length; i += 3) {
             world.push(p.set(points[i], points[i + 1], points[i + 2]).applyMatrix4(model.matrixWorld).clone());
           }
-          const within = loop.closed && world.every((w) => w.distanceTo(origin) <= cut.radius);
+          const within = !cut.off && loop.closed && world.every((w) => w.distanceTo(origin) <= cut.radius);
           const into = within ? inside : outside;
           const last = loop.closed ? world.length : world.length - 1;
           for (let i = 0; i < last; i++) {
@@ -1030,7 +1072,7 @@ export class ModelScene {
         }
       }
     }
-    const gizmo = picked !== null && this.knife === null && this.onCutMove !== null;
+    const gizmo = picked !== null && this.knife === null && this.placer === null && this.onCutMove !== null;
     if (gizmo && picked && !this.cutGizmo.dragging) {
       this.cutHandle.position.copy(picked.origin);
       this.cutHandle.quaternion.copy(picked.quaternion);
@@ -1103,6 +1145,26 @@ export class ModelScene {
     // A click, not a line.
     if (Math.hypot(((to.x - from.x) * rect.width) / 2, ((to.y - from.y) * rect.height) / 2) < 8) return;
     this.knife(this.knifeCut(from, to));
+  };
+
+  private placeDown = (e: PointerEvent) => {
+    if (this.placer && e.button === 0) this.placeFrom = new THREE.Vector2(e.clientX, e.clientY);
+  };
+
+  private placeUp = (e: PointerEvent) => {
+    const from = this.placeFrom;
+    this.placeFrom = null;
+    const model = this.model;
+    const cut = this.cuts.find((c) => c.id === this.selectedCut);
+    if (!this.placer || !from || e.button !== 0 || !model || !cut) return;
+    // A click, not a drag.
+    if (Math.hypot(e.clientX - from.x, e.clientY - from.y) >= 8) return;
+    const { origin, normal } = this.cutToWorld(cut, model);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(this.device(e), this.camera);
+    const hit = ray.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(normal, origin), new THREE.Vector3());
+    if (!hit || hit.distanceTo(origin) > cut.radius) return;
+    this.placer(model.worldToLocal(hit).toArray() as Triple);
   };
 
   /** The cut a line on screen from `a` to `b` draws (device coordinates), if it crosses a part. */
@@ -1443,6 +1505,8 @@ export class ModelScene {
     this.canvas.removeEventListener('pointerdown', this.knifeDown);
     this.canvas.removeEventListener('pointermove', this.knifeMove);
     this.canvas.removeEventListener('pointerup', this.knifeUp);
+    this.canvas.removeEventListener('pointerdown', this.placeDown);
+    this.canvas.removeEventListener('pointerup', this.placeUp);
     cancelAnimationFrame(this.cutFrame);
     this.gizmo.dispose();
     this.cutGizmo.dispose();
@@ -1466,10 +1530,10 @@ export class ModelScene {
   setBrush(brush: { radius: number; part: number; onstroke: () => void } | null) {
     this.brush = brush;
     this.controls.mouseButtons =
-      brush || this.knife
+      brush || this.knife || this.placer
         ? { LEFT: -1 as THREE.MOUSE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
       : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
-    this.canvas.style.cursor = brush || this.drill || this.measure || this.knife ? 'crosshair' : '';
+    this.canvas.style.cursor = brush || this.drill || this.measure || this.knife || this.placer ? 'crosshair' : '';
     if (!brush) {
       this.stroking = false;
       this.ring.visible = false;
@@ -2133,14 +2197,19 @@ export interface SceneCut {
   origin: Triple;
   normal: Triple;
   radius: number;
+  /** Left out of the cutting: drawn dim. */
+  off?: boolean;
+  /** Where its pin was put (file's coordinates, onto the plane) and how wide, mm. */
+  pin?: { at: Triple; width: number } | null;
 }
 
 /** A cut drawn across the model: a plane through the drawn line and the eye. */
-export type KnifeCut = Omit<SceneCut, 'id'>;
+export type KnifeCut = Pick<SceneCut, 'origin' | 'normal' | 'radius'>;
 
 /** Discs and sections of the cuts, and the one picked. */
 const CUT_COLOR = 0xf59e0b;
 const CUT_SELECTED = 0xffd60a;
+const CUT_OFF = 0x8a93a6;
 
 /** Inner wall of the hollowing, when its cavities are not shown. */
 const HOLLOW_COLOR = 0xd9a066;
