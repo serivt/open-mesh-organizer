@@ -1,7 +1,8 @@
 <script lang="ts">
   // Asks before the viewer's changes are written: over the model, or as a copy
-  // picked in the system's save dialog (which opens in the model's folder).
-  import type { SavedModel } from '../lib/types';
+  // picked in the system's save dialog (which opens in the model's folder). With
+  // cuts, the pieces can be written instead: in one file, or one file each.
+  import type { SavedModel, SavedParts } from '../lib/types';
 
   interface Props {
     /** File name of the model. */
@@ -12,14 +13,21 @@
     overReason: string | null;
     /** Resolves to what was saved, null when the save dialog was cancelled; rejects with a message. */
     onsave: (copy: boolean) => Promise<SavedModel | null>;
+    /** Cuts of the Cut mode; with any, the pieces can be saved instead. */
+    cuts: number;
+    /** Resolves to the pieces saved, null when the dialog was cancelled; rejects with a message. */
+    onsaveparts: (together: boolean, format: 'stl' | '3mf' | 'obj') => Promise<SavedParts | null>;
     onclose: () => void;
   }
 
-  let { name, changes, overReason, onsave, onclose }: Props = $props();
+  let { name, changes, overReason, onsave, cuts, onsaveparts, onclose }: Props = $props();
 
-  let busy = $state<'over' | 'copy' | null>(null);
+  let busy = $state<'over' | 'copy' | 'one' | 'each' | null>(null);
   let error = $state<string | null>(null);
   let saved = $state<SavedModel | null>(null);
+  let savedParts = $state<{ parts: SavedParts; together: boolean } | null>(null);
+  /** Format of the pieces saved one file each; in one file, the name picked says. */
+  let format = $state<'stl' | '3mf' | 'obj'>('stl');
   let dialog: HTMLDivElement;
 
   $effect(() => dialog.focus());
@@ -31,6 +39,20 @@
     try {
       const result = await onsave(copy);
       if (result) saved = result;
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = null;
+    }
+  }
+
+  async function saveParts(together: boolean) {
+    if (busy) return;
+    busy = together ? 'one' : 'each';
+    error = null;
+    try {
+      const result = await onsaveparts(together, together ? '3mf' : format);
+      if (result) savedParts = { parts: result, together };
     } catch (e) {
       error = String(e);
     } finally {
@@ -56,7 +78,32 @@
     onclick={(e) => e.stopPropagation()}
     {onkeydown}
   >
-    {#if saved}
+    {#if savedParts}
+      {@const { parts, together } = savedParts}
+      <header>Saved</header>
+      {#if together}
+        <p>The pieces were saved to <b>{parts.names[0]}</b>.</p>
+      {:else}
+        <p>{parts.names.length} pieces were saved in <b>{parts.folder}</b>:</p>
+        <ul class="names">
+          {#each parts.names as file (file)}
+            <li>{file}</li>
+          {/each}
+        </ul>
+        <p class="note">In a folder of the library, they show up as a group of their own.</p>
+      {/if}
+      {#if parts.failedHoles > 0}
+        <p class="warn">
+          {parts.failedHoles}
+          {parts.failedHoles === 1 ? 'hole' : 'holes'} could not be cut cleanly and {parts.failedHoles === 1
+            ? 'was'
+            : 'were'} left out.
+        </p>
+      {/if}
+      <div class="buttons">
+        <button class="primary" onclick={onclose}>Done</button>
+      </div>
+    {:else if saved}
       <header>Saved</header>
       <p>The changes were saved to <b>{saved.name}</b>.</p>
       {#if saved.failedHoles > 0}
@@ -83,7 +130,7 @@
       {/if}
       <p class="note">
         Only the shape is written: colors, textures and other data in the file are not kept. Segment parts are not
-        saved.
+        saved{cuts > 0 ? ', the pieces of the cuts only below' : ''}.
       </p>
       {#if overReason}
         <p class="note">{overReason}</p>
@@ -103,6 +150,34 @@
           {busy === 'over' ? 'Saving…' : 'Save over this file'}
         </button>
       </div>
+      {#if cuts > 0}
+        <div class="pieces">
+          <header>Save the pieces instead</header>
+          <p class="note">
+            The model cut by {cuts === 1 ? 'its cut' : `its ${cuts} cuts`}, with the changes above and the connectors.
+            In one file they lie side by side (a 3MF keeps each an object of its own). One file each goes in a folder
+            you pick, named after the model, never over another file.
+          </p>
+          <div class="buttons">
+            <select bind:value={format} disabled={busy !== null} aria-label="Format of each piece">
+              <option value="stl">STL</option>
+              <option value="3mf">3MF</option>
+              <option value="obj">OBJ</option>
+            </select>
+            <button onclick={() => saveParts(false)} disabled={busy !== null} title="Pick a folder to save each piece in">
+              {busy === 'each' ? 'Saving…' : 'One file each…'}
+            </button>
+            <button
+              class="primary"
+              onclick={() => saveParts(true)}
+              disabled={busy !== null}
+              title="Pick where to save every piece in one file"
+            >
+              {busy === 'one' ? 'Saving…' : 'All in one file…'}
+            </button>
+          </div>
+        </div>
+      {/if}
     {/if}
   </div>
 </div>
@@ -159,6 +234,21 @@
     color: var(--danger);
     font-size: 12px;
     overflow-wrap: anywhere;
+  }
+
+  .pieces {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 4px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+
+  .names {
+    max-height: 120px;
+    overflow-y: auto;
+    font-size: 12px;
   }
 
   .buttons {

@@ -106,7 +106,7 @@
     onclick={() => ontool('segment')}
     disabled={!canHollow}
     aria-pressed={tool === 'segment'}
-    title={canHollow ? 'Split the model into parts where its thickness changes' : 'Show a single part to segment it'}
+    title={canHollow ? 'Find the parts of the model, or cut it into pieces to print apart' : 'Show a single part to segment it'}
   >
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
       <circle cx="12" cy="6" r="3" />

@@ -270,6 +270,59 @@ export interface SaveEdits {
   rotation: [number, number, number];
 }
 
+/** What goes on the faces of a cut: a pin and its socket, or a hole on both for a magnet. */
+export type ConnectorShape = 'none' | 'round' | 'square' | 'magnet';
+/** The piece that gets the pin: the smaller, or the one the plane's normal points to (front) or away from. */
+export type PinSide = 'smaller' | 'front' | 'back';
+
+export interface Connector {
+  shape: ConnectorShape;
+  /** Width of the pin or the magnet, mm. */
+  diameter: number;
+  /** How far the pin goes into the other piece, or how thick the magnet is, mm. */
+  length: number;
+  side: PinSide;
+}
+
+/**
+ * A cut of the Cut mode: a plane in the file's coordinates, cutting only the loops
+ * of its section within `radius` mm of `origin`.
+ */
+export interface PlaneCut {
+  id: number;
+  origin: [number, number, number];
+  normal: [number, number, number];
+  radius: number;
+  connector: Connector;
+}
+
+/** How the pieces fit: room around a pin in its socket and material taken off between the faces, mm. */
+export interface CutFit {
+  clearance: number;
+  gap: number;
+}
+
+/** What `cut/{id}` is sent: the changes to cut and the cuts. */
+export interface CutPlan {
+  edits: SaveEdits;
+  cuts: Omit<PlaneCut, 'id'>[];
+  fit: CutFit;
+}
+
+/** What a cut did: faces made, connectors made, made smaller to fit and left out. */
+export interface CutOutcome {
+  faces: number;
+  connectors: number;
+  shrunk: number;
+  skipped: number;
+}
+
+export interface SavedParts {
+  names: string[];
+  folder: string;
+  failedHoles: number;
+}
+
 export interface SavedModel {
   name: string;
   /** Holes that could not be cut and were left out. */

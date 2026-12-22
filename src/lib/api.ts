@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ask, open } from '@tauri-apps/plugin-dialog';
 import { isWindows } from './platform';
-import type { App, DuplicateStats, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Progress, Root, SavedModel, SaveEdits, SegmentSettings, Tag, TagTarget } from './types';
+import type { App, CutPlan, DuplicateStats, FolderNode, FormatCount, Group, GroupSuggestion, ModelPage, ModelQuery, Progress, Root, SavedModel, SavedParts, SaveEdits, SegmentSettings, Tag, TagTarget } from './types';
 
 export const listRoots = () => invoke<Root[]>('list_roots');
 export const addRoot = (path: string) => invoke<Root>('add_root', { path });
@@ -31,6 +31,8 @@ export const renameModel = (id: number, name: string) => invoke<void>('rename_mo
  */
 export const saveModel = (id: number, edits: SaveEdits, copy: boolean) =>
   invoke<SavedModel | null>('save_model', { id, edits, copy });
+export const saveParts = (id: number, plan: CutPlan, together: boolean, format: 'stl' | '3mf' | 'obj') =>
+  invoke<SavedParts | null>('save_parts', { id, plan, together, format });
 /** Moves models to the system trash; returns how many were moved. */
 export const trashModels = (ids: number[]) => invoke<number>('trash_models', { ids });
 
@@ -117,6 +119,7 @@ export const hollowUrl = (id: number, wall: number, scale: number[]) =>
 export const segmentVolumesUrl = (id: number) => `${PROTOCOL_BASE}segment-volumes/${id}`;
 /** POST the part of each triangle to get the caps closing the cuts between parts (binary; open cuts in `x-open`). */
 export const splitUrl = (id: number) => `${PROTOCOL_BASE}split/${id}`;
+export const cutUrl = (id: number) => `${PROTOCOL_BASE}cut/${id}`;
 export const repairUrl = (id: number) => `${PROTOCOL_BASE}repair/${id}`;
 export const cavitiesUrl = (id: number) => `${PROTOCOL_BASE}cavities/${id}`;
 export const orientUrl = (id: number, [sx, sy, sz]: number[]) => `${PROTOCOL_BASE}orient/${id}/${sx}/${sy}/${sz}`;

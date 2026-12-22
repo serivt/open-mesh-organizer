@@ -13,8 +13,10 @@ It should open instantly and do a few things well.
   confirmation: over the model, or as a copy where the user picks in the system's
   save dialog; written next to it and moved into place, with the notes of what was
   done beside it in `<model>.omt`, which follow the model when it is renamed or
-  trashed). They live in `crates/core/src/files.rs`, `trash_models` and `save_model`;
-  nothing else may change user files.
+  trashed; or, with cuts, the pieces: in one file picked in that dialog, or one new
+  file per piece in a folder the user picks, never over another file). They live in
+  `crates/core/src/files.rs`, `trash_models`, `save_model` and `save_parts`; nothing
+  else may change user files.
 - No accounts, no cloud, no telemetry. Everything is local.
 - Apart from those actions, the app writes only its own SQLite index (`index.sqlite`),
   the thumbnail cache (`thumbs/`), copies of the guide images the user picks for
@@ -83,6 +85,18 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     borders that end open (holes in the model) stay open. Served as `split/{id}`
     (POST labels; the relabelled triangles when moved, then caps and pieces per
     part; `x-open`, `x-moved`, `x-curved`); view only, never written to a file.
+  - `cut.rs` cuts for printing in pieces (Cut mode of the Segment action): a plane
+    and a disc on it cut the loops of the section that lie whole inside the disc
+    (triangles split along the plane, the surface apart at those loops; a face that
+    leaves both sides joined is not cut; shells it does not reach stay with the
+    piece they lie in). Faces closed by a constrained Delaunay triangulation with a
+    connector's outline: a pin (round or square, chamfered) on one side and a socket
+    widened by the clearance on the other, or a magnet hole on both, at the pole of
+    inaccessibility of the face, made smaller or left out without room; a gap trims
+    both sides back. `export::parts` cuts the model with the viewer's changes, served
+    as `cut/{id}` (POST, the plan as JSON; pieces in the file's coordinates;
+    `x-cuts`, `x-volumes`, `x-holes`) and saved by `save_parts`, whose pieces in
+    separate files are grouped once indexed (`Indexer::group_when_indexed`).
   - `repair.rs` model check (Repair action), what slicers warn about: shells (pieces
     joined by shared edges) and whether each lies inside or crosses a closed one
     (rays straight up from 64 probe points, parity), holes (runs of open edges),
@@ -138,7 +152,7 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     never slows down startup. The layer preview (`LayerSlider.svelte`, on the scene)
     only clips the model at a height and fills the section through stencil parity,
     which does not depend on winding; it is not slicing. Floating actions on the scene
-    (`ViewerTools.svelte`: Model, Repair, Thickness, Hollow, Fill Cavity, Drill Holes, Segment,
+    (`ViewerTools.svelte`: Model, Repair, Thickness, Hollow, Fill Cavity, Drill Holes, Segment (with its Cut mode: `setCuts`, `setKnife` for a line drawn across the model, `section.ts` for the section shown live, `setSplitPieces`),
     Orient, and Save, which opens `SaveDialog.svelte`) pick what `ViewerPanel.svelte`
     shows (locks for the scale and the turn sit in its headings and in
     `QuickTools.svelte` under the layer slider, with undo and redo of the viewer's

@@ -7,10 +7,12 @@
     meshUrl,
     repairFixUrl,
     cavitiesUrl,
+    cutUrl,
     orientMapUrl,
     orientUrl,
     repairUrl,
     saveModel,
+    saveParts,
     segmentUrl,
     segmentVolumesUrl,
     splitUrl,
@@ -21,9 +23,12 @@
   import { modKey } from '../lib/platform';
   import { groupColor, partColor } from '../lib/groups';
   import type {
+    CutOutcome,
+    CutPlan,
     GroupInfo,
     HollowResult,
     ModelSummary,
+    PlaneCut,
     RepairFix,
     RepairResult,
     SegmentResult,
@@ -31,7 +36,7 @@
     SegmentSettings,
     Tag,
   } from '../lib/types';
-  import { loadViewerSettings, saveViewerSettings } from '../lib/viewerSettings';
+  import { loadViewerSettings, PRINTER_CLEARANCE, saveViewerSettings } from '../lib/viewerSettings';
   import LayerSlider from './LayerSlider.svelte';
   import QuickTools from './QuickTools.svelte';
   import TagChips from './TagChips.svelte';
@@ -39,7 +44,14 @@
   import SaveDialog from './SaveDialog.svelte';
   import ViewerTools, { type Tool } from './ViewerTools.svelte';
   import { decode, loadMesh, type MeshData } from '../viewer/meshData';
-  import { MAX_CUT_HOLES, ModelScene, turnFacingDown, type Hole, type Measure } from '../viewer/scene';
+  import {
+    MAX_CUT_HOLES,
+    ModelScene,
+    turnFacingDown,
+    type Hole,
+    type KnifeCut,
+    type Measure,
+  } from '../viewer/scene';
   import { rate, readSurvey, type OrientParts, type Survey } from '../viewer/orient';
   import type { PoolSpot } from '../viewer/pooling';
 
@@ -182,6 +194,26 @@
   let repairFixBusy = $state(false);
   let repairFixError = $state<string | null>(null);
   let repairedShown = $state(true);
+  /** The Segment action finds parts by itself (`parts`) or cuts the model with planes (`cut`). */
+  let segmentMode = $state<'parts' | 'cut'>('parts');
+  /** Planes of the Cut mode, in the file's coordinates; the one picked has arrows on the scene. */
+  let cuts = $state.raw<PlaneCut[]>([]);
+  let pickedCut = $state<number | null>(null);
+  let nextCut = 1;
+  /** Drawing a cut with a line across the model, and why the last line made none. */
+  let drawingCut = $state(false);
+  let cutHint = $state<string | null>(null);
+  let cutGizmo = $state<'move' | 'turn'>('move');
+  /** The pieces as Rust last cut them, for the plan of that moment (`for`). */
+  let cutResult = $state.raw<{
+    pieces: Float32Array[];
+    volumes: number[];
+    outcomes: CutOutcome[];
+    holes: number;
+    for: string;
+  } | null>(null);
+  let cutBusy = $state(false);
+  let cutError = $state<string | null>(null);
   /** Painting the segment parts with the brush, and the part it paints. */
   let painting = $state(false);
   let brushPart = $state(0);
@@ -249,6 +281,7 @@
     holes: Hole[];
     holesCut: boolean;
     repairedShown: boolean;
+    cuts: PlaneCut[];
   }
   let undoStack = $state.raw<Edit[]>([]);
   let redoStack = $state.raw<Edit[]>([]);
@@ -517,7 +550,7 @@
   const length = (v: number) => (v < 100 ? v.toFixed(2) : v.toFixed(1));
 
   function snapshot(): Edit {
-    return { scale, rotation, hollowApplied, filled, holes, holesCut, repairedShown };
+    return { scale, rotation, hollowApplied, filled, holes, holesCut, repairedShown, cuts };
   }
 
   /** Keeps the changes as they are before the user changes them, to undo. */
@@ -536,6 +569,8 @@
     rotation = edit.rotation;
     hollowApplied = edit.hollowApplied;
     repairedShown = edit.repairedShown;
+    cuts = edit.cuts;
+    if (pickedCut !== null && !cuts.some((c) => c.id === pickedCut)) pickedCut = null;
     if (reload) {
       pendingEdit = edit;
     } else {
@@ -641,8 +676,11 @@
 
   function setMeasuring(on: boolean) {
     measuring = on;
-    // The brush would paint where the ruler clicks.
-    if (on) painting = false;
+    // The brush would paint where the ruler clicks, and the knife draw.
+    if (on) {
+      painting = false;
+      drawingCut = false;
+    }
   }
 
   function analyzeOrientations() {
@@ -823,24 +861,165 @@
   });
 
   $effect(() => {
-    const on = tool === 'segment' && !together && segmentResult !== null;
+    const on = tool === 'segment' && segmentMode === 'parts' && !together && segmentResult !== null;
     untrack(() => scene)?.setSegmentsVisible(on);
   });
 
-  // Leaving the Segment action joins the parts again.
+  // Leaving the Segment action joins the parts again, and so does going from one mode to the other.
   $effect(() => {
+    segmentMode;
     if (tool !== 'segment') split = 'none';
+    untrack(() => {
+      if (tool === 'segment') split = 'none';
+      drawingCut = false;
+      painting = false;
+    });
   });
+
+  const cutting = $derived(
+    tool === 'segment' && segmentMode === 'cut' && !together && !loading && !error && meshes.length > 0,
+  );
+
+  // The cuts drawn on the model while they are worked on.
+  $effect(() => {
+    const on = cutting;
+    const list = cuts;
+    const picked = pickedCut;
+    untrack(() => scene)?.setCuts(on ? list : [], picked, on ? moveCut : null);
+  });
+
+  $effect(() => {
+    const mode = cutGizmo;
+    untrack(() => scene)?.setCutGizmo(mode);
+  });
+
+  $effect(() => {
+    const on = drawingCut && cutting;
+    untrack(() => scene)?.setKnife(on ? knifeDrew : null);
+  });
+
+  /** A line drawn across the model: a new cut there, or why there is none. */
+  function knifeDrew(cut: KnifeCut | null) {
+    drawingCut = false;
+    if (!cut) {
+      cutHint = 'Draw the line right across a part, from one side to the other.';
+      return;
+    }
+    cutHint = null;
+    remember();
+    const id = nextCut++;
+    const connector = {
+      shape: settings.cutShape,
+      diameter: settings.cutDiameter,
+      length: settings.cutLength,
+      side: 'smaller' as const,
+    };
+    cuts = [...cuts, { id, ...cut, connector }];
+    pickedCut = id;
+  }
+
+  /** The arrows let go of a cut: it stays where they left it. */
+  function moveCut(id: number, origin: [number, number, number], normal: [number, number, number]) {
+    remember();
+    cuts = cuts.map((c) => (c.id === id ? { ...c, origin, normal } : c));
+  }
+
+  function changeCut(id: number, patch: Partial<Omit<PlaneCut, 'id'>>) {
+    remember();
+    cuts = cuts.map((c) => (c.id === id ? { ...c, ...patch, connector: { ...c.connector, ...patch.connector } } : c));
+    // New cuts get the connector last set.
+    const connector = patch.connector;
+    if (connector) {
+      settings = {
+        ...settings,
+        cutShape: connector.shape ?? settings.cutShape,
+        cutDiameter: connector.diameter ?? settings.cutDiameter,
+        cutLength: connector.length ?? settings.cutLength,
+      };
+    }
+  }
+
+  function deleteCut(id: number) {
+    remember();
+    cuts = cuts.filter((c) => c.id !== id);
+    if (pickedCut === id) pickedCut = null;
+  }
+
+  /** Cuts the model in Rust with the cuts and changes as they are now, then shows the pieces apart. */
+  function buildPieces() {
+    const id = current.id;
+    const key = cutKey;
+    const plan = cutPlan;
+    drawingCut = false;
+    cutBusy = true;
+    cutError = null;
+    fetch(cutUrl(id), {
+      method: 'POST',
+      // A simple request (plain text), so the page does not ask the protocol first.
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify(plan),
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+        const outcomes = (res.headers.get('x-cuts') ?? '')
+          .split(',')
+          .filter(Boolean)
+          .map((c) => {
+            const [faces, connectors, shrunk, skipped] = c.split(':').map(Number);
+            return { faces, connectors, shrunk, skipped };
+          });
+        const volumes = (res.headers.get('x-volumes') ?? '').split(',').filter(Boolean).map(Number);
+        const holes = Number(res.headers.get('x-holes') ?? 0);
+        const buffer = await res.arrayBuffer();
+        const view = new DataView(buffer);
+        const pieces: Float32Array[] = [];
+        let at = 4;
+        for (let i = view.getUint32(0, true); i > 0; i--) {
+          const triangles = view.getUint32(at, true);
+          pieces.push(new Float32Array(buffer.slice(at + 4, at + 4 + triangles * 36)));
+          at += 4 + triangles * 36;
+        }
+        if (current.id !== id) return;
+        cutResult = { pieces, volumes, outcomes, holes, for: key };
+        split = 'none';
+        if (pieces.length > 1) requestAnimationFrame(() => openSplit('apart'));
+      })
+      .catch((e) => {
+        if (current.id === id) cutError = e instanceof Error ? e.message : String(e);
+      })
+      .finally(() => {
+        if (current.id === id) cutBusy = false;
+      });
+  }
+
+  /** Parts as objects of their own, moving apart from in place. */
+  function openSplit(mode: 'none' | 'apart' | 'together') {
+    if (mode !== 'none' && split === 'none') {
+      // About a sixth of the model's size apart, to start with.
+      const diagonal = Math.hypot(...(size ?? [100, 100, 100]).map((v, i) => v * scale[i]));
+      splitDistance = Math.round(diagonal * 0.15);
+      painting = false;
+      drawingCut = false;
+      // Into objects first, in place, so they glide apart from there.
+      split = 'together';
+      requestAnimationFrame(() => (split = mode));
+      return;
+    }
+    split = mode;
+  }
 
   /** The split as last placed: moving between apart and together glides, the slider follows at once. */
   let placedSplit: typeof split = 'none';
 
-  // The parts as objects of their own, apart by the slider or together.
+  // The parts (or the pieces of the Cut mode) as objects of their own, apart by the slider or together.
   $effect(() => {
-    const on = split !== 'none' && tool === 'segment' && !together && segmentResult !== null;
+    const pieces = segmentMode === 'cut' ? (cutResult?.pieces ?? null) : null;
+    const ready = segmentMode === 'cut' ? pieces !== null : segmentResult !== null;
+    const on = split !== 'none' && tool === 'segment' && !together && ready;
     const distance = split === 'apart' ? splitDistance : 0;
     const glide = placedSplit !== 'none' && placedSplit !== split;
     placedSplit = on ? split : 'none';
+    untrack(() => scene)?.setSplitPieces(pieces);
     untrack(() => scene)?.setSplit(on ? distance : null, glide);
     if (!on) splitSolo = null;
   });
@@ -852,7 +1031,7 @@
 
   // Once apart, the cuts are closed in Rust, by the parts as painted and merged.
   $effect(() => {
-    const on = splitOn && segmentResult !== null;
+    const on = splitOn && segmentMode === 'parts' && segmentResult !== null;
     splitOpen = null;
     splitMoved = 0;
     splitCurved = 0;
@@ -911,7 +1090,8 @@
 
   // The brush paints only over a segmentation shown in the Segment action, joined.
   $effect(() => {
-    const on = painting && !splitOn && tool === 'segment' && !together && segmentResult !== null;
+    const on =
+      painting && !splitOn && tool === 'segment' && segmentMode === 'parts' && !together && segmentResult !== null;
     const brush = on ? { radius: settings.brushSize, part: brushPart, onstroke: strokeDone } : null;
     untrack(() => scene)?.setBrush(brush);
   });
@@ -1086,6 +1266,12 @@
     rotation = [0, 0, 0];
     scaleLocked = false;
     rotationLocked = false;
+    cuts = [];
+    pickedCut = null;
+    drawingCut = false;
+    cutHint = null;
+    cutResult = null;
+    cutError = null;
     hollowApplied = null;
     showCavities = true;
     filled = [];
@@ -1150,6 +1336,16 @@
     };
   });
 
+  /** What the Cut mode sends Rust: the changes on screen, the cuts and how the pieces fit. */
+  const cutPlan = $derived.by(
+    (): CutPlan => ({
+      edits: saveEdits,
+      cuts: cuts.map(({ id, ...cut }) => cut),
+      fit: { clearance: settings.cutClearance, gap: settings.cutGap },
+    }),
+  );
+  const cutKey = $derived(JSON.stringify(cutPlan));
+
   /** The changes in words, for the save dialog. */
   const saveChanges = $derived.by(() => {
     const e = saveEdits;
@@ -1175,6 +1371,11 @@
         ? `A .${current.format} file cannot be written: it can only be saved as a copy (.stl, .3mf or .obj).`
         : null,
   );
+
+  /** Saves the pieces as cut now: in one file, or each in a file of its own. */
+  function saveCut(together: boolean, format: 'stl' | '3mf' | 'obj') {
+    return saveParts(current.id, cutPlan, together, format);
+  }
 
   async function save(copy: boolean) {
     const saved = await saveModel(current.id, saveEdits, copy);
@@ -1250,6 +1451,12 @@
     if (e.key === 'Escape' && measuring) {
       e.preventDefault();
       setMeasuring(false);
+    } else if (e.key === 'Escape' && drawingCut) {
+      e.preventDefault();
+      drawingCut = false;
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && cutting && pickedCut !== null && split === 'none') {
+      e.preventDefault();
+      deleteCut(pickedCut);
     } else if (e.key === 'Escape' || e.key === ' ') {
       e.preventDefault();
       onclose();
@@ -1577,18 +1784,38 @@
       {splitMoved}
       {splitCurved}
       {splitError}
-      onsplit={(mode) => {
-        if (mode !== 'none' && split === 'none') {
-          // About a sixth of the model's size apart, to start with.
-          const diagonal = Math.hypot(...(size ?? [100, 100, 100]).map((v, i) => v * scale[i]));
-          splitDistance = Math.round(diagonal * 0.15);
-          painting = false;
-          // Into objects first, in place, so they glide apart from there.
-          split = 'together';
-          requestAnimationFrame(() => (split = mode));
-          return;
-        }
-        split = mode;
+      onsplit={openSplit}
+      {segmentMode}
+      onsegmentmode={(mode) => (segmentMode = mode)}
+      cut={{
+        cuts,
+        picked: pickedCut,
+        drawing: drawingCut,
+        hint: cutHint,
+        gizmo: cutGizmo,
+        printer: settings.cutPrinter,
+        clearance: settings.cutClearance,
+        gap: settings.cutGap,
+        busy: cutBusy,
+        error: cutError,
+        result: cutResult,
+        stale: cutResult !== null && cutResult.for !== cutKey,
+      }}
+      cutActions={{
+        ondraw: (on) => {
+          if (on) setMeasuring(false);
+          drawingCut = on;
+          cutHint = null;
+        },
+        onpick: (id) => (pickedCut = id),
+        onchange: changeCut,
+        ondelete: deleteCut,
+        ongizmo: (mode) => (cutGizmo = mode),
+        onprinter: (printer) =>
+          (settings = { ...settings, cutPrinter: printer, cutClearance: PRINTER_CLEARANCE[printer] }),
+        onclearance: (value) => (settings = { ...settings, cutClearance: value }),
+        ongap: (value) => (settings = { ...settings, cutGap: value }),
+        onbuild: buildPieces,
       }}
       onsplitdistance={(value) => (splitDistance = value)}
       onsplitsolo={(part) => (splitSolo = part)}
@@ -1644,6 +1871,8 @@
       changes={saveChanges}
       overReason={saveOverReason}
       onsave={save}
+      cuts={cuts.length}
+      onsaveparts={saveCut}
       onclose={() => (saving = false)}
     />
   {/if}

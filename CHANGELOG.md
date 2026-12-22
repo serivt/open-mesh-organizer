@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Locks for the scale and the rotation, in the panel and as buttons on the scene under a shorter layer slider; a locked rotation hides the rings.
 - Thickness action: measures the wall under every part of the surface and paints walls too thin to print in red (the limit is editable, 0.8 mm by default), with the share of the surface that is too thin.
 - Ruler on the scene (M): click two points of the model for the distance between them and along each axis, and the wall under each once measured.
-- Undo and redo of the viewer's changes (scale, rotation, hollowing, filled cavities, holes, repair shown), on the scene or with ⌘Z / Shift+⌘Z.
+- Undo and redo of the viewer's changes (scale, rotation, hollowing, filled cavities, holes, repair shown, cuts), on the scene or with ⌘Z / Shift+⌘Z.
+- Cut mode in the Segment action, like Blender's CatPin: draw a line across the model to cut it with a plane (only what lies inside its disc), move or tilt it, and give each cut a round or square pin with its socket, or magnet holes, with a clearance for resin or FDM and an optional gap. The pieces show apart and save in one file or one file each, grouped in the library.
 
 ### Changed
 

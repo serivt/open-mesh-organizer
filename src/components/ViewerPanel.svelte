@@ -1,9 +1,50 @@
+<script lang="ts" module>
+  import type { CutOutcome, PlaneCut } from '../lib/types';
+
+  /** What the Cut mode of the Segment action shows. */
+  export interface CutView {
+    cuts: PlaneCut[];
+    /** The cut picked, with arrows on the scene. */
+    picked: number | null;
+    /** A line is being drawn across the model. */
+    drawing: boolean;
+    /** Why the last line made no cut. */
+    hint: string | null;
+    gizmo: 'move' | 'turn';
+    printer: 'resin' | 'fdm';
+    clearance: number;
+    gap: number;
+    busy: boolean;
+    error: string | null;
+    /** The pieces as last cut: volumes in mm³ (as scaled) and what each cut did. */
+    result: { volumes: number[]; outcomes: CutOutcome[]; holes: number } | null;
+    /** The cuts or changes moved on since. */
+    stale: boolean;
+  }
+
+  export interface CutActions {
+    ondraw: (on: boolean) => void;
+    onpick: (id: number | null) => void;
+    onchange: (id: number, patch: Partial<Omit<PlaneCut, 'id'>>) => void;
+    ondelete: (id: number) => void;
+    ongizmo: (mode: 'move' | 'turn') => void;
+    onprinter: (printer: 'resin' | 'fdm') => void;
+    onclearance: (value: number) => void;
+    ongap: (value: number) => void;
+    onbuild: () => void;
+  }
+</script>
+
 <script lang="ts">
   // Viewer side panel with the settings of the action picked on the scene: the
   // model's scale and layer, or its hollowing. The layer slider itself sits on the
   // scene. Scaling and hollowing only change the view: the file is never touched.
   import {
     BRUSH_SIZE,
+    CUT_CLEARANCE,
+    CUT_DIAMETER,
+    CUT_GAP,
+    CUT_LENGTH,
     DRILL_DIAMETER,
     HOLLOW_WALL,
     LAYER_HEIGHT,
@@ -119,6 +160,11 @@
     onsplitdistance: (value: number) => void;
     onsplitsolo: (part: number | null) => void;
     onunsegment: () => void;
+    /** Finding parts by itself, or cutting the model with planes. */
+    segmentMode: 'parts' | 'cut';
+    onsegmentmode: (mode: 'parts' | 'cut') => void;
+    cut: CutView;
+    cutActions: CutActions;
     /** The check of the Repair action, while it runs and once done. */
     repairBusy: boolean;
     repairError: string | null;
@@ -255,6 +301,10 @@
     onsplitdistance,
     onsplitsolo,
     onunsegment,
+    segmentMode,
+    onsegmentmode,
+    cut,
+    cutActions,
     repairBusy,
     repairError,
     repairResult,
@@ -554,8 +604,324 @@
   /** mm³ as ml. */
   /** mm³ as ml, or as mm³ when too small to show in ml. */
   const volume = (v: number) => (v >= 100 ? `${ml(v)} ml` : `${v >= 1 ? v.toFixed(0) : v.toPrecision(1)} mm³`);
+  const pickedCut = $derived(cut.cuts.find((c) => c.id === cut.picked) ?? null);
+  const pickedIndex = $derived(cut.cuts.findIndex((c) => c.id === cut.picked));
+  /** What the cuts did, in a few words, once cut. */
+  const cutSummary = $derived.by(() => {
+    const result = cut.result;
+    if (!result || cut.stale) return [];
+    const lines: string[] = [];
+    const idle = result.outcomes.flatMap((o, i) => (o.faces === 0 ? [i + 1] : []));
+    if (idle.length > 0) {
+      lines.push(
+        `${idle.length === 1 ? 'Cut' : 'Cuts'} ${idle.join(', ')} ${idle.length === 1 ? 'cuts' : 'cut'} nothing: its disc must take in a whole loop of a part, and the part must come off.`,
+      );
+    }
+    const sum = (key: keyof CutOutcome) => result.outcomes.reduce((n, o) => n + o[key], 0);
+    if (sum('shrunk') > 0) lines.push(`${sum('shrunk')} ${sum('shrunk') === 1 ? 'connector was' : 'connectors were'} made smaller or shorter to fit.`);
+    if (sum('skipped') > 0) lines.push(`${sum('skipped')} ${sum('skipped') === 1 ? 'face has' : 'faces have'} no room for a connector.`);
+    if (result.holes > 0) lines.push(`${result.holes} drain ${result.holes === 1 ? 'hole' : 'holes'} could not be cut.`);
+    return lines;
+  });
+
+  /** A number field's value within `range`, or `fallback`. */
+  function within(e: Event, range: { min: number; max: number }, fallback: number) {
+    const input = e.currentTarget as HTMLInputElement;
+    const value = Number(input.value);
+    const clamped = Number.isFinite(value) ? Math.min(range.max, Math.max(range.min, value)) : fallback;
+    input.value = String(clamped);
+    return clamped;
+  }
+
   const ml = (v: number) => (v < 100_000 ? (v / 1000).toFixed(1) : Math.round(v / 1000).toLocaleString());
 </script>
+
+{#snippet cutSection()}
+  {#if split !== 'none' && cut.result}
+    <h4 class="parts-heading">Pieces ({cut.result.volumes.length})</h4>
+    <ul class="cavities">
+      {#each cut.result.volumes as volume, i (i)}
+        <li class="part" onmouseenter={() => (pointed = i)} onmouseleave={() => (pointed = null)}>
+          <span class="check">
+            <span class="swatch" style:background={segmentColor(i)}></span>
+            <span>Piece {i + 1}</span>
+            <span class="amount">{ml(volume)} ml</span>
+          </span>
+          <button
+            class="solo"
+            class:on={splitSolo === i}
+            onclick={() => onsplitsolo(splitSolo === i ? null : i)}
+            title="Show this piece alone"
+          >
+            Solo
+          </button>
+        </li>
+      {/each}
+    </ul>
+    {#each cutSummary as line (line)}
+      <p class="note warn">{line}</p>
+    {/each}
+    {#if cut.stale}
+      <p class="note warn">The cuts changed since: cut again to see them.</p>
+    {/if}
+    <button
+      class="primary"
+      onclick={() => onsplit(split === 'apart' ? 'together' : 'apart')}
+      title={split === 'apart' ? 'Bring the pieces back together' : 'Move the pieces apart'}
+    >
+      {split === 'apart' ? 'Bring together' : 'Separate'}
+    </button>
+    {#if split === 'apart'}
+      <label class="row" title="How far each piece moves out from the centre">
+        <span>Separation</span>
+        <span class="value">
+          <input
+            type="number"
+            min="0"
+            max={splitMax}
+            step="1"
+            value={splitDistance}
+            onchange={(e) => onsplitdistance(Math.min(splitMax, Math.max(0, Number(e.currentTarget.value) || 0)))}
+          />
+          <span class="unit">mm</span>
+        </span>
+      </label>
+      <input
+        class="slider"
+        type="range"
+        min="0"
+        max={splitMax}
+        step="1"
+        value={splitDistance}
+        oninput={(e) => onsplitdistance(Number(e.currentTarget.value))}
+        aria-label="Separation"
+      />
+    {/if}
+    {#if splitSolo !== null}
+      <button onclick={() => onsplitsolo(null)} title="Show every piece again">Show all</button>
+    {/if}
+    <button onclick={() => onsplit('none')} title="Back to the model whole, to move or add cuts">Edit cuts</button>
+    <p class="note">Save writes the pieces, in one file or one file each.</p>
+  {:else}
+    <p class="note">
+      Draw a line across the model where it should come apart: the plane through the line and your eye cuts what
+      lies inside its disc.
+    </p>
+    <button
+      class="primary"
+      class:on={cut.drawing}
+      aria-pressed={cut.drawing}
+      onclick={() => cutActions.ondraw(!cut.drawing)}
+      disabled={!canHollow}
+      title="Left-drag a line right across a part of the model (Esc stops)"
+    >
+      {cut.drawing ? 'Drawing… (Esc stops)' : cut.cuts.length > 0 ? 'Draw another cut' : 'Draw a cut'}
+    </button>
+    {#if cut.drawing}
+      <p class="note">Left-drag a line across a part · right-drag turns the model · middle-drag pans.</p>
+    {/if}
+    {#if cut.hint}
+      <p class="note warn">{cut.hint}</p>
+    {/if}
+    {#if cut.cuts.length > 0}
+      <h4 class="parts-heading">Cuts ({cut.cuts.length})</h4>
+      <ul class="cavities">
+        {#each cut.cuts as c, i (c.id)}
+          <li class="part cut-item" class:picked={c.id === cut.picked}>
+            <button
+              class="cut-name"
+              onclick={() => cutActions.onpick(c.id === cut.picked ? null : c.id)}
+              aria-pressed={c.id === cut.picked}
+              title="Pick this cut to move it and set its connector"
+            >
+              Cut {i + 1}
+              <span class="amount">
+                {c.connector.shape === 'none'
+                  ? 'no connector'
+                  : c.connector.shape === 'magnet'
+                    ? `magnet ${c.connector.diameter} mm`
+                    : `${c.connector.shape} pin ${c.connector.diameter} mm`}
+              </span>
+            </button>
+            <button class="solo" onclick={() => cutActions.ondelete(c.id)} title="Remove this cut (Delete)">×</button>
+          </li>
+        {/each}
+      </ul>
+      {#if pickedCut}
+        {@const connector = pickedCut.connector}
+        {@const id = pickedCut.id}
+        <div class="heading parts-heading">
+          <h4>Cut {pickedIndex + 1}</h4>
+          <div class="segmented" role="group" aria-label="Arrows">
+            <button
+              class:on={cut.gizmo === 'move'}
+              aria-pressed={cut.gizmo === 'move'}
+              onclick={() => cutActions.ongizmo('move')}
+              title="The arrows on the scene move the cut"
+            >
+              Move
+            </button>
+            <button
+              class:on={cut.gizmo === 'turn'}
+              aria-pressed={cut.gizmo === 'turn'}
+              onclick={() => cutActions.ongizmo('turn')}
+              title="The rings on the scene tilt the cut"
+            >
+              Tilt
+            </button>
+          </div>
+        </div>
+        <label class="row" title="Only the loops of the section inside this disc are cut">
+          <span>Disc radius</span>
+          <span class="value">
+            <input
+              type="number"
+              min="1"
+              max="1000"
+              step="1"
+              value={pickedCut.radius}
+              onchange={(e) => cutActions.onchange(id, { radius: within(e, { min: 1, max: 1000 }, pickedCut.radius) })}
+            />
+            <span class="unit">mm</span>
+          </span>
+        </label>
+        <label class="row">
+          <span>Connector</span>
+          <select
+            value={connector.shape}
+            onchange={(e) =>
+              cutActions.onchange(id, {
+                connector: { ...connector, shape: e.currentTarget.value as typeof connector.shape },
+              })}
+          >
+            <option value="none">None</option>
+            <option value="round">Round pin</option>
+            <option value="square">Square pin</option>
+            <option value="magnet">Magnet holes</option>
+          </select>
+        </label>
+        {#if connector.shape !== 'none'}
+          <label class="row" title={connector.shape === 'magnet' ? 'Width of the magnet' : 'Width of the pin'}>
+            <span>Width</span>
+            <span class="value">
+              <input
+                type="number"
+                min={CUT_DIAMETER.min}
+                max={CUT_DIAMETER.max}
+                step="0.5"
+                value={connector.diameter}
+                onchange={(e) =>
+                  cutActions.onchange(id, {
+                    connector: { ...connector, diameter: within(e, CUT_DIAMETER, connector.diameter) },
+                  })}
+              />
+              <span class="unit">mm</span>
+            </span>
+          </label>
+          <label
+            class="row"
+            title={connector.shape === 'magnet'
+              ? 'How thick the magnet is: each hole is as deep'
+              : 'How far the pin goes into the other piece'}
+          >
+            <span>{connector.shape === 'magnet' ? 'Thickness' : 'Length'}</span>
+            <span class="value">
+              <input
+                type="number"
+                min={CUT_LENGTH.min}
+                max={CUT_LENGTH.max}
+                step="0.5"
+                value={connector.length}
+                onchange={(e) =>
+                  cutActions.onchange(id, {
+                    connector: { ...connector, length: within(e, CUT_LENGTH, connector.length) },
+                  })}
+              />
+              <span class="unit">mm</span>
+            </span>
+          </label>
+          {#if connector.shape !== 'magnet'}
+            <label class="row" title="The piece the pin stands on; the other gets the socket">
+              <span>Pin on</span>
+              <select
+                value={connector.side}
+                onchange={(e) =>
+                  cutActions.onchange(id, {
+                    connector: { ...connector, side: e.currentTarget.value as typeof connector.side },
+                  })}
+              >
+                <option value="smaller">Smaller piece</option>
+                <option value="front">Arrow side</option>
+                <option value="back">Other side</option>
+              </select>
+            </label>
+          {/if}
+        {/if}
+      {/if}
+      <h4 class="parts-heading">Fit</h4>
+      <div class="segmented" role="group" aria-label="Printer">
+        <button
+          class:on={cut.printer === 'resin'}
+          aria-pressed={cut.printer === 'resin'}
+          onclick={() => cutActions.onprinter('resin')}
+          title="Clearance for resin printers"
+        >
+          Resin
+        </button>
+        <button
+          class:on={cut.printer === 'fdm'}
+          aria-pressed={cut.printer === 'fdm'}
+          onclick={() => cutActions.onprinter('fdm')}
+          title="Clearance for filament (FDM) printers"
+        >
+          FDM
+        </button>
+      </div>
+      <label class="row" title="Room around a pin in its socket and a magnet in its hole">
+        <span>Clearance</span>
+        <span class="value">
+          <input
+            type="number"
+            min={CUT_CLEARANCE.min}
+            max={CUT_CLEARANCE.max}
+            step="0.05"
+            value={cut.clearance}
+            onchange={(e) => cutActions.onclearance(within(e, CUT_CLEARANCE, cut.clearance))}
+          />
+          <span class="unit">mm</span>
+        </span>
+      </label>
+      <label class="row" title="Material taken off between the two faces of each cut">
+        <span>Gap</span>
+        <span class="value">
+          <input
+            type="number"
+            min={CUT_GAP.min}
+            max={CUT_GAP.max}
+            step="0.1"
+            value={cut.gap}
+            onchange={(e) => cutActions.ongap(within(e, CUT_GAP, cut.gap))}
+          />
+          <span class="unit">mm</span>
+        </span>
+      </label>
+      <button
+        class="primary"
+        onclick={cutActions.onbuild}
+        disabled={cut.busy}
+        title="Cut the model into pieces, with the connectors, as they would be saved"
+      >
+        {cut.busy ? 'Cutting…' : 'Cut into pieces'}
+      </button>
+      {#if cut.error}
+        <p class="note error">{cut.error}</p>
+      {/if}
+      {#each cutSummary as line (line)}
+        <p class="note warn">{line}</p>
+      {/each}
+    {/if}
+  {/if}
+{/snippet}
 
 {#snippet lock(locked: boolean, onlock: (locked: boolean) => void, what: string)}
   <button
@@ -981,6 +1347,27 @@
     {:else if tool === 'segment'}
       <section>
         <h4>Segment <span class="beta" title="Beta: results may still look rough">beta</span></h4>
+        <div class="segmented" role="group" aria-label="Segment">
+          <button
+            class:on={segmentMode === 'parts'}
+            aria-pressed={segmentMode === 'parts'}
+            onclick={() => onsegmentmode('parts')}
+            title="Find the parts of the model by its thickness or its folds"
+          >
+            Find parts
+          </button>
+          <button
+            class:on={segmentMode === 'cut'}
+            aria-pressed={segmentMode === 'cut'}
+            onclick={() => onsegmentmode('cut')}
+            title="Cut the model with planes into pieces to print apart, with pins to join them"
+          >
+            Cut
+          </button>
+        </div>
+        {#if segmentMode === 'cut'}
+          {@render cutSection()}
+        {:else}
         <label class="row" title="How readily it cuts, by thickness or at creases: higher gives more parts">
           <span>Sensitivity</span>
           <span class="value">
@@ -1219,7 +1606,8 @@
           </p>
           <button onclick={onunsegment} title="Show the model in one piece again">Remove</button>
         {/if}
-        <p class="note">Only the view changes; the file stays as it is.</p>
+        {/if}
+        <p class="note">Only the view changes; the file stays as it is{segmentMode === 'cut' ? ' until the pieces are saved' : ''}.</p>
       </section>
     {:else if tool === 'drill'}
       <section>
@@ -1824,6 +2212,33 @@
   .segmented button:last-child {
     border-radius: 0 6px 6px 0;
     margin-left: -1px;
+  }
+
+  .segmented button:not(:first-child):not(:last-child) {
+    border-radius: 0;
+    margin-left: -1px;
+  }
+
+  .cut-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .cut-name {
+    flex: 1;
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 1px 6px;
+    border-color: transparent;
+    background: none;
+    text-align: left;
+  }
+
+  .cut-item.picked .cut-name {
+    border-color: var(--accent);
+    color: var(--accent);
   }
 
   .segmented button.on {
