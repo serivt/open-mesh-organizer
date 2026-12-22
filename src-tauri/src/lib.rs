@@ -483,6 +483,42 @@ struct SaveEdits {
     rotation: [f32; 3],
 }
 
+impl SaveEdits {
+    fn into_edits(self) -> omo_core::export::Edits {
+        omo_core::export::Edits {
+            cavities: self
+                .cavities
+                .into_iter()
+                .map(|c| {
+                    let note = omo_core::sidecar::CavityNote {
+                        volume: c.volume,
+                        start: c.start,
+                        count: c.count,
+                    };
+                    (note, c.filled)
+                })
+                .collect(),
+            repaired: self.repaired,
+            hollow: self.hollow.map(|h| omo_core::export::Hollowing {
+                wall: h.wall,
+                filled: h.filled,
+            }),
+            holes: self
+                .holes
+                .into_iter()
+                .map(|h| omo_core::export::Hole {
+                    at: h.at,
+                    dir: h.dir,
+                    length: h.length,
+                    diameter: h.diameter,
+                })
+                .collect(),
+            scale: self.scale,
+            rotation: self.rotation,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct SaveCavity {
     volume: f64,
@@ -503,6 +539,108 @@ struct SaveHole {
     dir: [f32; 3],
     length: f32,
     diameter: f32,
+}
+
+/// The viewer's cuts and the changes they cut (`omo_core::cut`), for `cut/{file id}`
+/// and `save_parts`: planes in the file's coordinates, sizes in mm.
+#[derive(Deserialize)]
+struct CutPlan {
+    edits: SaveEdits,
+    cuts: Vec<PlanCut>,
+    fit: PlanFit,
+}
+
+#[derive(Deserialize)]
+struct PlanCut {
+    origin: [f32; 3],
+    normal: [f32; 3],
+    radius: f32,
+    connector: PlanConnector,
+}
+
+#[derive(Deserialize)]
+struct PlanConnector {
+    shape: PlanShape,
+    diameter: f32,
+    length: f32,
+    side: PlanSide,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum PlanShape {
+    None,
+    Round,
+    Square,
+    Magnet,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum PlanSide {
+    Smaller,
+    Front,
+    Back,
+}
+
+#[derive(Deserialize)]
+struct PlanFit {
+    clearance: f32,
+    gap: f32,
+}
+
+/// Most cuts in one plan.
+const MAX_CUTS: usize = 64;
+
+impl CutPlan {
+    /// The model at `location` with the changes made and cut apart.
+    fn parts(self, location: &Location) -> Result<omo_core::export::Parts, String> {
+        use omo_core::cut::{Connector, Cut, Fit, PinSide, Shape};
+        let finite = |v: &[f32]| v.iter().all(|c| c.is_finite());
+        if self.cuts.len() > MAX_CUTS {
+            return Err(format!("at most {MAX_CUTS} cuts"));
+        }
+        let cuts: Vec<Cut> = self
+            .cuts
+            .iter()
+            .filter(|c| finite(&c.origin) && finite(&c.normal) && c.radius.is_finite())
+            .map(|c| Cut {
+                origin: c.origin,
+                normal: c.normal,
+                radius: c.radius,
+                connector: Connector {
+                    shape: match c.connector.shape {
+                        PlanShape::None => Shape::None,
+                        PlanShape::Round => Shape::Round,
+                        PlanShape::Square => Shape::Square,
+                        PlanShape::Magnet => Shape::Magnet,
+                    },
+                    diameter: c.connector.diameter.clamp(0.5, 100.0),
+                    length: c.connector.length.clamp(0.5, 100.0),
+                    side: match c.connector.side {
+                        PlanSide::Smaller => PinSide::Smaller,
+                        PlanSide::Front => PinSide::Front,
+                        PlanSide::Back => PinSide::Back,
+                    },
+                },
+            })
+            .collect();
+        let fit = Fit {
+            clearance: self.fit.clearance.clamp(0.0, 5.0),
+            gap: self.fit.gap.clamp(0.0, 20.0),
+        };
+        let edits = self.edits.into_edits();
+        if edits.scale.iter().any(|s| !(0.01..=10.0).contains(&s.abs())) {
+            return Err("scale out of range".into());
+        }
+        let data = location
+            .read()
+            .map_err(|e| format!("cannot read the model: {e}"))?;
+        wire::with_model(location.format, &data, |m| {
+            omo_core::export::parts(m, &edits, &cuts, fit)
+        })
+        .map_err(|e| e.to_string())
+    }
 }
 
 #[derive(Serialize)]
@@ -568,37 +706,7 @@ fn save_model(
             "this format can only be saved as a copy (.stl, .3mf or .obj)".into()
         });
     }
-    let edits = omo_core::export::Edits {
-        cavities: edits
-            .cavities
-            .into_iter()
-            .map(|c| {
-                let note = omo_core::sidecar::CavityNote {
-                    volume: c.volume,
-                    start: c.start,
-                    count: c.count,
-                };
-                (note, c.filled)
-            })
-            .collect(),
-        repaired: edits.repaired,
-        hollow: edits.hollow.map(|h| omo_core::export::Hollowing {
-            wall: h.wall,
-            filled: h.filled,
-        }),
-        holes: edits
-            .holes
-            .into_iter()
-            .map(|h| omo_core::export::Hole {
-                at: h.at,
-                dir: h.dir,
-                length: h.length,
-                diameter: h.diameter,
-            })
-            .collect(),
-        scale: edits.scale,
-        rotation: edits.rotation,
-    };
+    let edits = edits.into_edits();
     let data = location
         .read()
         .map_err(|e| format!("cannot read the model: {e}"))?;
@@ -620,6 +728,159 @@ fn save_model(
         .unwrap_or_default()
         .to_string();
     Ok(Some(Saved { name, failed_holes }))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedParts {
+    /// File names saved to, in the folder.
+    names: Vec<String>,
+    folder: String,
+    /// Holes that could not be cut and were left out.
+    failed_holes: usize,
+}
+
+/// Saves the pieces of a model cut in the viewer: all in one file picked in the
+/// save dialog (laid out in a row; a 3MF keeps each piece an object of its own), or
+/// each in a file of its own (`format`: stl, 3mf or obj) in a folder picked in the
+/// dialog, named after the model and never over another file, then grouped once
+/// indexed. None when the dialog is cancelled.
+#[tauri::command(async)]
+fn save_parts(
+    app: AppHandle,
+    state: State<AppState>,
+    id: i64,
+    plan: CutPlan,
+    together: bool,
+    format: String,
+) -> CmdResult<Option<SavedParts>> {
+    use omo_core::mesh::{Format, Mesh};
+    let location = location(&state, id)?;
+    let shown = location
+        .entry
+        .as_deref()
+        .map_or(location.path.as_path(), Path::new);
+    let stem = shown
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model")
+        .to_string();
+    let ext = match format.as_str() {
+        "stl" | "3mf" | "obj" => format.as_str(),
+        _ => return Err("save as .stl, .3mf or .obj".into()),
+    };
+    let mut dialog = app.dialog().file();
+    if let Some(folder) = location.path.parent() {
+        dialog = dialog.set_directory(folder);
+    }
+    let target = if together {
+        let picked = dialog
+            .set_title("Save the parts in one file")
+            .set_file_name(format!("{stem} parts.{ext}"))
+            .add_filter("3MF", &["3mf"])
+            .add_filter("STL", &["stl"])
+            .add_filter("OBJ", &["obj"])
+            .blocking_save_file();
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+        picked.into_path().map_err(err)?
+    } else {
+        let Some(picked) = dialog
+            .set_title("Save the parts in a folder")
+            .blocking_pick_folder()
+        else {
+            return Ok(None);
+        };
+        picked.into_path().map_err(err)?
+    };
+    let rotation = plan.edits.rotation;
+    let mut parts = plan.parts(&location)?;
+    if parts.pieces.len() < 2 {
+        return Err("the cuts do not divide the model".into());
+    }
+    let mesh_of = |tris: &[omo_core::mesh::Triangle]| {
+        let mut mesh = Mesh::default();
+        for t in tris {
+            mesh.push(t);
+        }
+        mesh
+    };
+    if together {
+        let format = Format::from_path(&target);
+        omo_core::export::lay_out(&mut parts.pieces, rotation, true);
+        let meshes: Vec<Mesh> = parts.pieces.iter().map(|p| mesh_of(p)).collect();
+        let bytes = match format {
+            Some(Format::ThreeMf) => omo_core::export::write_3mf_objects(
+                &meshes.iter().collect::<Vec<_>>(),
+                Some(&format!("{stem} part")),
+            ),
+            Some(Format::Stl | Format::Obj) => {
+                let mut all = Mesh::default();
+                for m in &meshes {
+                    all.positions.extend_from_slice(&m.positions);
+                }
+                if format == Some(Format::Obj) {
+                    omo_core::export::write_obj(&all)
+                } else {
+                    omo_core::export::write_stl(&all)
+                }
+            }
+            _ => return Err("save as .stl, .3mf or .obj".into()),
+        };
+        omo_core::files::save(&target, &bytes)?;
+        let name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let folder = target
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        return Ok(Some(SavedParts {
+            names: vec![name],
+            folder,
+            failed_holes: parts.failed,
+        }));
+    }
+    omo_core::export::lay_out(&mut parts.pieces, rotation, false);
+    let mut paths = Vec::with_capacity(parts.pieces.len());
+    let mut names = Vec::with_capacity(parts.pieces.len());
+    for (i, piece) in parts.pieces.iter().enumerate() {
+        let path = free_path(&target, &format!("{stem} part {}", i + 1), ext);
+        let mesh = mesh_of(piece);
+        let bytes = match ext {
+            "3mf" => omo_core::export::write_3mf(&mesh),
+            "obj" => omo_core::export::write_obj(&mesh),
+            _ => omo_core::export::write_stl(&mesh),
+        };
+        omo_core::files::save(&path, &bytes)?;
+        names.push(
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string(),
+        );
+        paths.push(path);
+    }
+    state.indexer.group_when_indexed(stem, paths);
+    Ok(Some(SavedParts {
+        names,
+        folder: target.display().to_string(),
+        failed_holes: parts.failed,
+    }))
+}
+
+/// `{name}.{ext}` in `dir`, or `{name} (2).{ext}` and on while that is taken.
+fn free_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
+    let mut path = dir.join(format!("{name}.{ext}"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{name} ({n}).{ext}"));
+        n += 1;
+    }
+    path
 }
 
 #[tauri::command]
@@ -644,7 +905,8 @@ fn rescan(state: State<AppState>) {
 /// the model repaired in the view, `cavities/{file id}` for the cavities the app
 /// hollowed out of a model it saved, and `orient/{file id}/{sx}/{sy}/{sz}` and
 /// `orient-map/{file id}/{sx}/{sy}/{sz}/{dx}/{dy}/{dz}` for the Orient action, and
-/// `thickness/{file id}/{sx}/{sy}/{sz}` for the Thickness action.
+/// `thickness/{file id}/{sx}/{sy}/{sz}` for the Thickness action, and `cut/{file id}`
+/// (POST, the cut plan as JSON in the body) for the pieces of the Cut mode.
 fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     let response = if let Some(hash) = path.strip_prefix("/thumb/") {
@@ -675,6 +937,8 @@ fn serve(app: &AppHandle, path: &str, body: &[u8]) -> Response<Vec<u8>> {
         segment_volumes(&state, id, body)
     } else if let Some(id) = path.strip_prefix("/split/") {
         split(&state, id, body)
+    } else if let Some(id) = path.strip_prefix("/cut/") {
+        cut_preview(&state, id, body)
     } else if let Some(id) = path.strip_prefix("/repair/") {
         repair(&state, id)
     } else if let Some(id) = path.strip_prefix("/repair-fix/") {
@@ -885,6 +1149,78 @@ fn segment_volumes(state: &AppState, id: &str, body: &[u8]) -> tauri::http::Resu
                 .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
                 .header(header::CACHE_CONTROL, "no-store")
                 .body(text.join(",").into_bytes())
+        }
+        Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
+    }
+}
+
+/// The pieces of a model cut by the plan in the body (`CutPlan`, JSON as plain
+/// text), with the viewer's changes made. Answers, little-endian: a `u32` count of
+/// pieces, then for each a `u32` triangle count and 9 `f32` per triangle (mm, in the
+/// file's coordinates). What each cut did goes in `x-cuts` as
+/// `faces:connectors:shrunk:skipped`, the volume of each piece (mm³, as scaled) in
+/// `x-volumes` and the holes that could not be cut in `x-holes`.
+fn cut_preview(state: &AppState, id: &str, body: &[u8]) -> tauri::http::Result<Response<Vec<u8>>> {
+    let Ok(id) = id.parse::<i64>() else {
+        return status(StatusCode::NOT_FOUND, "");
+    };
+    let plan: CutPlan = match serde_json::from_slice(body) {
+        Ok(plan) => plan,
+        Err(e) => return status(StatusCode::BAD_REQUEST, &format!("bad cut plan: {e}")),
+    };
+    let scale = plan.edits.scale;
+    let location = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.file_location(id).ok().flatten());
+    let Some(location) = location else {
+        return status(StatusCode::NOT_FOUND, "model not found");
+    };
+    match plan.parts(&location) {
+        Ok(parts) => {
+            let mirrored = scale.iter().filter(|&&s| s < 0.0).count() % 2 == 1;
+            let floats: usize = parts.pieces.iter().map(|p| p.len() * 9).sum();
+            let mut out = Vec::with_capacity(4 + parts.pieces.len() * 4 + floats * 4);
+            out.extend_from_slice(&(parts.pieces.len() as u32).to_le_bytes());
+            for piece in &parts.pieces {
+                out.extend_from_slice(&(piece.len() as u32).to_le_bytes());
+                for t in piece {
+                    let mut t = *t;
+                    // Back in the file's coordinates, as the viewer shows the model.
+                    if mirrored {
+                        t.swap(1, 2);
+                    }
+                    for v in t {
+                        for a in 0..3 {
+                            out.extend_from_slice(&(v[a] / scale[a]).to_le_bytes());
+                        }
+                    }
+                }
+            }
+            let cuts: Vec<String> = parts
+                .cuts
+                .iter()
+                .map(|c| format!("{}:{}:{}:{}", c.faces, c.connectors, c.shrunk, c.skipped))
+                .collect();
+            let volumes: Vec<String> = parts
+                .pieces
+                .iter()
+                .map(|p| format!("{:.1}", omo_core::cut::volume(p)))
+                .collect();
+            Response::builder()
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .header(header::CONTENT_LENGTH, out.len())
+                .header(header::CACHE_CONTROL, "no-store")
+                .header("x-cuts", cuts.join(","))
+                .header("x-volumes", volumes.join(","))
+                .header("x-holes", parts.failed)
+                // Lets the page read them across origins.
+                .header(
+                    header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                    "x-cuts, x-volumes, x-holes",
+                )
+                .body(out)
         }
         Err(msg) => status(StatusCode::UNPROCESSABLE_ENTITY, &msg),
     }
@@ -1355,6 +1691,7 @@ pub fn run() {
             rename_model,
             trash_models,
             save_model,
+            save_parts,
             format_counts,
             list_tags,
             folder_tag_targets,
