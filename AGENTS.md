@@ -157,7 +157,7 @@ Milestones: 1) scan + grid + thumbnails, 2) 3D viewer with dimensions,
     Orient, and Save, which opens `SaveDialog.svelte`) pick what `ViewerPanel.svelte`
     shows (locks for the scale and the turn sit in its headings and in
     `QuickTools.svelte` under the layer slider, with undo and redo of the viewer's
-    changes and the ruler, `setMeasure`, which also draws a circle of a set radius to move around, `setMeasureCircle`; a locked turn hides the rings): the scale, turn and hollowing previews (`ModelScene.setScale`,
+    changes and the ruler, `setMeasure`, which also draws a circle of a set radius to move around, `setMeasureCircle`, and views straight along each axis, `viewAlong`, flat through a very narrow field of view, `setFlat`; a locked turn hides the rings): the scale, turn and hollowing previews (`ModelScene.setScale`,
     `setRotation` with three's `TransformControls` rings in the Model, Drill Holes and
     Orient actions, resting
     the turned model on the bed from every vertex; `setHollow`,

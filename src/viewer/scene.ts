@@ -14,11 +14,32 @@ import { sectionLoops, type SectionLoop } from './section';
 /** Same viewing direction as the CPU thumbnails, so the first view matches. */
 const VIEW_DIR = new THREE.Vector3(0.62, -1, 0.72).normalize();
 const FOV = 35;
+/**
+ * Field of view of the flat (2D) view: so narrow, from so far, that sizes barely
+ * change with depth (0.4% across the model), like an orthographic view, while the
+ * picking, knife and gizmos keep working with the one perspective camera.
+ */
+const FLAT_FOV = 0.5;
+
+/** Straight views along an axis, as Blender's: top and bottom along Z, front and back along Y, right and left along X. */
+export type AxisView = 'top' | 'bottom' | 'front' | 'back' | 'right' | 'left';
+/** Where the camera sits from the target for each view; a hair off Z, so the orbit's up stays defined. */
+const AXIS_DIR: Record<AxisView, THREE.Vector3> = {
+  top: new THREE.Vector3(0, -1e-3, 1).normalize(),
+  bottom: new THREE.Vector3(0, -1e-3, -1).normalize(),
+  front: new THREE.Vector3(0, -1, 0),
+  back: new THREE.Vector3(0, 1, 0),
+  right: new THREE.Vector3(1, 0, 0),
+  left: new THREE.Vector3(-1, 0, 0),
+};
 
 export class ModelScene {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 1000);
+  /** The axis the camera looks straight along, until turned by hand, and who hears of changes. */
+  private axisView: AxisView | null = null;
+  private onview: ((view: AxisView | null, flat: boolean) => void) | null = null;
   private controls: OrbitControls;
   private model: THREE.Group | null = null;
   private supports: THREE.Mesh[] = [];
@@ -190,6 +211,12 @@ export class ModelScene {
     this.controls.enableDamping = true;
     this.controls.screenSpacePanning = true;
     this.controls.addEventListener('change', () => this.requestRender());
+    // Turned by hand, the view is no longer straight along an axis.
+    this.controls.addEventListener('start', () => {
+      if (this.axisView === null) return;
+      this.axisView = null;
+      this.onview?.(null, this.camera.fov === FLAT_FOV);
+    });
 
     const sky = new THREE.HemisphereLight(0xffffff, 0x445066, 1.4);
     sky.position.set(0, 0, 1);
@@ -844,8 +871,8 @@ export class ModelScene {
             split.parts.get(split.solo)?.direction.clone().multiplyScalar(spread + split.radius * 0.5) ??
               new THREE.Vector3(),
           );
-    const distance = (this.radius / Math.sin(THREE.MathUtils.degToRad(FOV / 2))) * 1.05;
-    this.camera.position.copy(target).addScaledVector(VIEW_DIR, distance);
+    const distance = (this.radius / Math.sin(THREE.MathUtils.degToRad(this.camera.fov / 2))) * 1.05;
+    this.camera.position.copy(target).addScaledVector(this.viewDir(), distance);
     this.camera.far = Math.max(this.camera.far, distance * 50);
     this.camera.updateProjectionMatrix();
     this.controls.target.copy(target);
@@ -1488,16 +1515,16 @@ export class ModelScene {
     this.requestRender();
   }
 
-  /** Points the camera at the whole model from the default angle. */
+  /** Points the camera at the whole model from the default angle (or along the axis it looks along). */
   frame() {
-    const distance = (this.radius / Math.sin(THREE.MathUtils.degToRad(FOV / 2))) * 1.05;
+    const distance = (this.radius / Math.sin(THREE.MathUtils.degToRad(this.camera.fov / 2))) * 1.05;
     const target = new THREE.Vector3(0, 0, this.height / 2);
-    this.camera.position.copy(target).addScaledVector(VIEW_DIR, distance);
+    this.camera.position.copy(target).addScaledVector(this.viewDir(), distance);
     this.camera.near = distance / 200;
     this.camera.far = distance * 50;
     this.camera.updateProjectionMatrix();
     this.controls.target.copy(target);
-    this.controls.minDistance = this.radius * 0.05;
+    this.controls.minDistance = distance * 0.015;
     this.controls.maxDistance = distance * 10;
     this.controls.update();
     this.requestRender();
@@ -2269,6 +2296,52 @@ export class ModelScene {
       this.bed.dispose();
       this.bed = null;
     }
+  }
+
+  private viewDir(): THREE.Vector3 {
+    return this.axisView ? AXIS_DIR[this.axisView] : VIEW_DIR;
+  }
+
+  /**
+   * Looks straight along an axis, flat (2D), keeping the zoom; turning by hand
+   * leaves it (`onview` hears of it, the flat view stays).
+   */
+  viewAlong(view: AxisView) {
+    this.axisView = view;
+    this.setFlat(true);
+    const target = this.controls.target;
+    const distance = this.camera.position.distanceTo(target);
+    this.camera.position.copy(target).addScaledVector(AXIS_DIR[view], distance);
+    this.controls.update();
+    this.onview?.(view, true);
+    this.requestRender();
+  }
+
+  /** Flat (2D, as good as orthographic) or in perspective, the model the same size on screen. */
+  setFlat(on: boolean) {
+    const fov = on ? FLAT_FOV : FOV;
+    if (this.camera.fov !== fov) {
+      const half = (f: number) => Math.tan(THREE.MathUtils.degToRad(f / 2));
+      // Farther away by as much as the view narrows.
+      const k = half(this.camera.fov) / half(fov);
+      const target = this.controls.target;
+      const offset = this.camera.position.clone().sub(target).multiplyScalar(k);
+      this.camera.fov = fov;
+      this.camera.position.copy(target).add(offset);
+      this.camera.near *= k;
+      this.camera.far *= k;
+      this.camera.updateProjectionMatrix();
+      this.controls.minDistance *= k;
+      this.controls.maxDistance *= k;
+      this.controls.update();
+    }
+    this.onview?.(this.axisView, on);
+    this.requestRender();
+  }
+
+  /** Who hears which axis the camera looks along (null once turned by hand) and whether it is flat. */
+  setViewListener(onview: ((view: AxisView | null, flat: boolean) => void) | null) {
+    this.onview = onview;
   }
 
   private fitCanvas() {

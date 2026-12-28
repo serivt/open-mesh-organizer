@@ -47,6 +47,7 @@
   import {
     MAX_CUT_HOLES,
     ModelScene,
+    type AxisView,
     turnFacingDown,
     type Hole,
     type KnifeCut,
@@ -273,6 +274,17 @@
   /** Measuring with the ruler, and what was measured. */
   let measuring = $state(false);
   let measured = $state.raw<Measure | null>(null);
+  /** The axis the camera looks straight along (null once turned by hand), and whether the view is flat (2D). */
+  let axisView = $state<AxisView | null>(null);
+  let flat = $state(false);
+
+  /** Along an axis from its positive side, or from the other side when already there. */
+  function lookAlong(axis: 'x' | 'y' | 'z') {
+    const [plus, minus]: [AxisView, AxisView] =
+      axis === 'z' ? ['top', 'bottom'] : axis === 'y' ? ['front', 'back'] : ['right', 'left'];
+    scene?.viewAlong(axisView === plus ? minus : plus);
+  }
+
   /** The ruler draws a circle, to see what fits in an area. */
   let measureCircle = $state(false);
 
@@ -331,6 +343,10 @@
     scene.onHeight = (height) => (modelHeight = height);
     // The rings on the model turned it by hand.
     scene.onRotate = turnTo;
+    scene.setViewListener((view, isFlat) => {
+      axisView = view;
+      flat = isFlat;
+    });
     return () => {
       stopSweep();
       scene?.dispose();
@@ -1599,6 +1615,10 @@
         onredo={redo}
         {measuring}
         onmeasure={setMeasuring}
+        view={axisView}
+        {flat}
+        onview={lookAlong}
+        onflat={(on) => scene?.setFlat(on)}
         {scaleLocked}
         {rotationLocked}
         onscalelock={(locked) => (scaleLocked = locked)}

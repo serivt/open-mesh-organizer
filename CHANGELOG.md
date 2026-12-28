@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Undo and redo of the viewer's changes (scale, rotation, hollowing, filled cavities, holes, repair shown, cuts), on the scene or with ⌘Z / Shift+⌘Z.
 - Cut mode in the Segment action, like Blender's CatPin: draw a line across the model to cut it with a plane (only what lies inside its disc), move or tilt it or leave it out, and give each cut a round or square pin with its socket, or magnet holes (one or two, at the widest spot or where you click), with a clearance for resin or FDM and an optional gap. The pieces show apart and save in one file or one file each, grouped in the library. Find parts can hand its borders over as cuts.
 - The ruler can draw a circle of a set radius, placed with a click and moved with arrows, to see whether figures fit in an area; it shows the diameter and the area.
+- X, Y and Z buttons on the scene look straight along each axis in a flat (2D) view, as in Blender, from the other side on a second click; a 2D/3D button switches perspective off and on.
 
 ### Changed
 
