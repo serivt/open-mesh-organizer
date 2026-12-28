@@ -36,7 +36,7 @@
     SegmentSettings,
     Tag,
   } from '../lib/types';
-  import { loadViewerSettings, PRINTER_CLEARANCE, saveViewerSettings } from '../lib/viewerSettings';
+  import { loadViewerSettings, MEASURE_RADIUS, PRINTER_CLEARANCE, saveViewerSettings } from '../lib/viewerSettings';
   import LayerSlider from './LayerSlider.svelte';
   import QuickTools from './QuickTools.svelte';
   import TagChips from './TagChips.svelte';
@@ -273,6 +273,8 @@
   /** Measuring with the ruler, and what was measured. */
   let measuring = $state(false);
   let measured = $state.raw<Measure | null>(null);
+  /** The ruler draws a circle, to see what fits in an area. */
+  let measureCircle = $state(false);
 
   /** The viewer's changes that undo and redo step through. */
   interface Edit {
@@ -550,6 +552,8 @@
 
   /** A length in mm, to a hundredth under 100 mm. */
   const length = (v: number) => (v < 100 ? v.toFixed(2) : v.toFixed(1));
+  /** mm² as cm² once that big. */
+  const area = (v: number) => (v < 100 ? `${v.toFixed(1)} mm²` : `${(v / 100).toFixed(v < 10_000 ? 2 : 1)} cm²`);
 
   function snapshot(): Edit {
     return { scale, rotation, hollowApplied, filled, holes, holesCut, repairedShown, cuts };
@@ -674,6 +678,16 @@
   $effect(() => {
     const on = measuring && !loading && !error && meshes.length > 0;
     untrack(() => scene)?.setMeasure(on ? (m) => (measured = m) : null);
+  });
+
+  $effect(() => {
+    const on = measureCircle;
+    untrack(() => scene)?.setMeasureCircle(on);
+  });
+
+  $effect(() => {
+    const radius = settings.measureRadius;
+    untrack(() => scene)?.setMeasureRadius(radius);
   });
 
   function setMeasuring(on: boolean) {
@@ -1634,7 +1648,46 @@
       {#if measuring && !loading && !error}
         {@const walls = measured?.walls.filter((w) => w !== null) ?? []}
         <div class="measure" class:raised={grouped} role="status">
-          {#if measured?.distance != null && measured.delta}
+          <div class="modes" role="group" aria-label="Measure with">
+            <button class:on={!measureCircle} aria-pressed={!measureCircle} onclick={() => (measureCircle = false)} title="Measure between two points">
+              Line
+            </button>
+            <button
+              class:on={measureCircle}
+              aria-pressed={measureCircle}
+              onclick={() => (measureCircle = true)}
+              title="A circle of a set radius, to see what fits in an area"
+            >
+              Circle
+            </button>
+          </div>
+          {#if measureCircle}
+            <label class="radius" title="Radius of the circle">
+              R
+              <input
+                type="number"
+                min={MEASURE_RADIUS.min}
+                max={MEASURE_RADIUS.max}
+                step="1"
+                value={settings.measureRadius}
+                onchange={(e) => {
+                  const value = Number(e.currentTarget.value);
+                  const radius = Number.isFinite(value)
+                    ? Math.min(MEASURE_RADIUS.max, Math.max(MEASURE_RADIUS.min, value))
+                    : settings.measureRadius;
+                  e.currentTarget.value = String(radius);
+                  settings = { ...settings, measureRadius: radius };
+                }}
+              />
+              mm
+            </label>
+            {#if measured?.circle}
+              {@const r = measured.circle.radius}
+              <span class="axes">Ø {length(2 * r)} mm · {area(Math.PI * r * r)}</span>
+            {:else}
+              <span>Click on the model or the bed to put the circle</span>
+            {/if}
+          {:else if measured?.distance != null && measured.delta}
             <b>{length(measured.distance)} mm</b>
             <span class="axes">
               <span style:color="#e5534b">X</span>
@@ -1652,8 +1705,8 @@
               >Wall {walls.map((w) => `${length(w!)} mm`).join(' · ')}</span
             >
           {/if}
-          {#if (measured?.points.length ?? 0) > 0}
-            <button onclick={() => scene?.clearMeasure()} title="Take the points away">Clear</button>
+          {#if measureCircle ? measured?.circle : (measured?.points.length ?? 0) > 0}
+            <button onclick={() => scene?.clearMeasure()} title={measureCircle ? 'Take the circle away' : 'Take the points away'}>Clear</button>
           {/if}
           <button onclick={() => setMeasuring(false)} title="Stop measuring (Esc)">Done</button>
         </div>
@@ -2087,6 +2140,40 @@
   .measure button {
     padding: 2px 8px;
     font-size: 11px;
+  }
+
+  .measure .modes {
+    display: flex;
+  }
+
+  .measure .modes button:first-child {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+
+  .measure .modes button:last-child {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    margin-left: -1px;
+  }
+
+  .measure .modes button.on {
+    border-color: #22d3ee;
+    color: #22d3ee;
+    position: relative;
+  }
+
+  .measure .radius {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--muted);
+  }
+
+  .measure .radius input {
+    width: 56px;
+    padding: 1px 4px;
+    font-size: 12px;
   }
 
   .center {

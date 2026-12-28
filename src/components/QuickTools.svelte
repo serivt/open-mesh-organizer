@@ -50,7 +50,7 @@
     class:active={measuring}
     onclick={() => onmeasure(!measuring)}
     aria-pressed={measuring}
-    title={measuring ? 'Stop measuring (M)' : 'Measure: click two points on the model (M)'}
+    title={measuring ? 'Stop measuring (M)' : 'Measure: two points on the model, or a circle of a set radius (M)'}
   >
     <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
       <path d="M3 16.5L16.5 3l4.5 4.5L7.5 21z M7 12.5l2 2M10 9.5l1.5 1.5M13 6.5l2 2" />

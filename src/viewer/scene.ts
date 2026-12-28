@@ -96,6 +96,12 @@ export class ModelScene {
   private thicknessPainted = false;
   /** Measuring: clicks put points on the surface, in the model's coordinates so they turn with it. */
   private measure: { points: THREE.Vector3[]; onchange: (measure: Measure | null) => void } | null = null;
+  /** The ruler draws a circle instead: flat, its centre on the bed's axes (world), with arrows to move it. */
+  private circleMode = false;
+  private circle: THREE.Vector3 | null = null;
+  private circleRadius = 10;
+  private circleGizmo: TransformControls;
+  private circleHandle = new THREE.Object3D();
   private measureDownAt: { x: number; y: number } | null = null;
   private measureMarks: THREE.Group | null = null;
   /** The model as repaired for the view, shown in its place in the Repair action. */
@@ -250,6 +256,16 @@ export class ModelScene {
     this.knifeLine.frustumCulled = false;
     this.knifeLine.visible = false;
     this.scene.add(this.cutHandle, this.cutGizmo.getHelper(), this.cutGroup, this.knifeLine);
+    this.circleGizmo = new TransformControls(this.camera, canvas);
+    this.circleGizmo.enabled = false;
+    this.circleGizmo.getHelper().visible = false;
+    this.circleGizmo.addEventListener('dragging-changed', (e) => (this.controls.enabled = !e.value));
+    this.circleGizmo.addEventListener('objectChange', () => {
+      this.circle = this.circleHandle.position.clone();
+      this.placeMeasure();
+    });
+    this.circleGizmo.addEventListener('change', () => this.requestRender());
+    this.scene.add(this.circleHandle, this.circleGizmo.getHelper());
     this.pick.material.clippingPlanes = [this.clip];
     canvas.addEventListener('pointermove', this.brushMove);
     canvas.addEventListener('pointerdown', this.brushDown);
@@ -1511,6 +1527,7 @@ export class ModelScene {
     cancelAnimationFrame(this.cutFrame);
     this.gizmo.dispose();
     this.cutGizmo.dispose();
+    this.circleGizmo.dispose();
     this.clearModel();
     this.knifeLine.geometry.dispose();
     (this.knifeLine.material as THREE.Material).dispose();
@@ -1619,7 +1636,9 @@ export class ModelScene {
     const [px, py] = [x - rect.left, y - rect.top];
     if (px < 0 || py < 0 || px >= rect.width || py >= rect.height) return null;
 
-    const hidden = [this.cap, this.ring, this.bed, this.holes].filter((o) => o?.visible) as THREE.Object3D[];
+    const hidden = [this.cap, this.ring, this.bed, this.holes, this.measureMarks, this.circleGizmo.getHelper()].filter(
+      (o) => o?.visible,
+    ) as THREE.Object3D[];
     for (const o of hidden) o.visible = false;
     const clear = this.renderer.getClearColor(new THREE.Color());
     const alpha = this.renderer.getClearAlpha();
@@ -1943,15 +1962,32 @@ export class ModelScene {
     this.placeMeasure();
   }
 
-  /** Forgets the points measured, staying in measuring. */
+  /** Forgets the points measured (or the circle), staying in measuring. */
   clearMeasure() {
     if (!this.measure) return;
-    this.measure.points = [];
+    if (this.circleMode) this.circle = null;
+    else this.measure.points = [];
+    this.placeMeasure();
+  }
+
+  /**
+   * The ruler measures with a circle: a click puts it flat at the height of the
+   * point clicked (on the bed over empty space), and arrows move it.
+   */
+  setMeasureCircle(on: boolean) {
+    this.circleMode = on;
+    this.placeMeasure();
+  }
+
+  /** The radius of the ruler's circle, mm. */
+  setMeasureRadius(radius: number) {
+    this.circleRadius = radius;
     this.placeMeasure();
   }
 
   private measureDown = (e: PointerEvent) => {
-    if (this.measure && e.button === 0 && !this.gizmo.axis) this.measureDownAt = { x: e.clientX, y: e.clientY };
+    if (this.measure && e.button === 0 && !this.gizmo.axis && !this.circleGizmo.axis)
+      this.measureDownAt = { x: e.clientX, y: e.clientY };
   };
 
   private measureUp = (e: PointerEvent) => {
@@ -1960,6 +1996,19 @@ export class ModelScene {
     const measure = this.measure;
     // A drag turns the view; only a click measures.
     if (!measure || !this.model || !down || e.button !== 0 || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+    if (this.circleMode) {
+      // On the model where it was clicked, or on the bed.
+      let centre = this.surfaceAt(e.clientX, e.clientY);
+      if (!centre) {
+        const ray = new THREE.Raycaster();
+        ray.setFromCamera(this.device(e), this.camera);
+        centre = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Vector3());
+      }
+      if (!centre) return;
+      this.circle = centre;
+      this.placeMeasure();
+      return;
+    }
     const point = this.surfaceAt(e.clientX, e.clientY);
     if (!point) return;
     this.model.updateWorldMatrix(true, false);
@@ -1982,11 +2031,56 @@ export class ModelScene {
     }
     const measure = this.measure;
     if (!measure || !this.model) {
+      this.circleGizmo.enabled = false;
+      this.circleGizmo.getHelper().visible = false;
+      if (this.circleGizmo.object) this.circleGizmo.detach();
       this.requestRender();
       return;
     }
     this.model.updateWorldMatrix(true, false);
-    const world = measure.points.map((p) => this.model!.localToWorld(p.clone()));
+    const world = this.circleMode ? [] : measure.points.map((p) => this.model!.localToWorld(p.clone()));
+    const circle = this.circleMode ? this.circle : null;
+    const gizmo = circle !== null;
+    if (circle && !this.circleGizmo.dragging) this.circleHandle.position.copy(circle);
+    this.circleGizmo.enabled = gizmo;
+    this.circleGizmo.getHelper().visible = gizmo;
+    if (gizmo && this.circleGizmo.object !== this.circleHandle) this.circleGizmo.attach(this.circleHandle);
+    else if (!gizmo && this.circleGizmo.object) this.circleGizmo.detach();
+    if (circle) {
+      const r = this.circleRadius;
+      const marks = new THREE.Group();
+      marks.position.copy(circle);
+      const rim = new THREE.LineLoop(
+        new THREE.BufferGeometry().setFromPoints(
+          Array.from({ length: 128 }, (_, i) => {
+            const a = (i / 128) * Math.PI * 2;
+            return new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, 0);
+          }),
+        ),
+        new THREE.LineBasicMaterial({ color: MEASURE_COLOR, depthTest: false }),
+      );
+      rim.renderOrder = 4;
+      // The area, seen where it goes through the model.
+      const disc = new THREE.Mesh(
+        new THREE.CircleGeometry(r, 128),
+        new THREE.MeshBasicMaterial({
+          color: MEASURE_COLOR,
+          transparent: true,
+          opacity: 0.15,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      disc.renderOrder = 3;
+      const spoke = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(r, 0, 0)]),
+        new THREE.LineBasicMaterial({ color: MEASURE_COLOR, depthTest: false, transparent: true, opacity: 0.6 }),
+      );
+      spoke.renderOrder = 4;
+      marks.add(rim, disc, spoke);
+      this.measureMarks = marks;
+      this.scene.add(marks);
+    }
     if (world.length > 0) {
       const marks = new THREE.Group();
       const dot = new THREE.SphereGeometry(this.radius * 0.012, 16, 12);
@@ -2012,7 +2106,8 @@ export class ModelScene {
       points: world.map((p) => p.toArray() as [number, number, number]),
       distance: b ? a.distanceTo(b) : null,
       delta: b ? (b.clone().sub(a).toArray().map(Math.abs) as [number, number, number]) : null,
-      walls: measure.points.map((p) => this.wallAt(p)),
+      walls: this.circleMode ? [] : measure.points.map((p) => this.wallAt(p)),
+      circle: circle ? { centre: circle.toArray() as [number, number, number], radius: this.circleRadius } : null,
     });
     this.requestRender();
   }
@@ -2369,6 +2464,8 @@ export interface Measure {
   distance: number | null;
   delta: [number, number, number] | null;
   walls: (number | null)[];
+  /** The circle, in circle mode once placed: centre in world mm, radius in mm. */
+  circle: { centre: [number, number, number]; radius: number } | null;
 }
 const CUP_COLOR = new THREE.Color(0xa855f7);
 

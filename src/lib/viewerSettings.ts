@@ -29,6 +29,8 @@ export interface ViewerSettings {
   cutShape: 'none' | 'round' | 'square' | 'magnet';
   cutDiameter: number;
   cutLength: number;
+  /** Radius of the ruler's circle, mm. */
+  measureRadius: number;
 }
 
 const KEY = 'omo.viewer';
@@ -44,6 +46,7 @@ export const CUT_CLEARANCE = { min: 0, max: 2 };
 export const CUT_GAP = { min: 0, max: 5 };
 export const CUT_DIAMETER = { min: 1, max: 30 };
 export const CUT_LENGTH = { min: 1, max: 50 };
+export const MEASURE_RADIUS = { min: 0.5, max: 1000 };
 /** Clearance that usually fits on each kind of printer, mm. */
 export const PRINTER_CLEARANCE = { resin: 0.15, fdm: 0.3 };
 
@@ -63,6 +66,7 @@ const DEFAULTS: ViewerSettings = {
   cutShape: 'round',
   cutDiameter: 4,
   cutLength: 4,
+  measureRadius: 25,
 };
 
 const SHAPES = ['none', 'round', 'square', 'magnet'] as const;
@@ -86,6 +90,7 @@ export function loadViewerSettings(): ViewerSettings {
       cutShape: SHAPES.includes(saved?.cutShape) ? saved.cutShape : DEFAULTS.cutShape,
       cutDiameter: within(saved?.cutDiameter, CUT_DIAMETER) ?? DEFAULTS.cutDiameter,
       cutLength: within(saved?.cutLength, CUT_LENGTH) ?? DEFAULTS.cutLength,
+      measureRadius: within(saved?.measureRadius, MEASURE_RADIUS) ?? DEFAULTS.measureRadius,
     };
   } catch {
     return { ...DEFAULTS };
