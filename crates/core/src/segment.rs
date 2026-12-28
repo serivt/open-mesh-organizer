@@ -41,6 +41,9 @@ const FOLD_SHARE: (f32, f32) = (0.01, 0.2);
 /// Least fold that can cut, as bend per mm times the model's radius: keeps convex
 /// and gently curved models whole.
 const FOLD_FLOOR: f32 = 2.0;
+/// Rings of neighbours a triangle whose sides the grid cannot tell apart (in a tight
+/// concave fold, or a thin wall) may take its facing from, through the winding.
+const FACING_RINGS: usize = 4;
 /// No part at this grid point.
 const NONE: u32 = u32::MAX;
 /// Stands for "no outside point anywhere" in the squared distance transform.
@@ -740,6 +743,69 @@ fn outward(t: &Triangle, outside: &[bool], grid: &Grid) -> Vec3 {
     }
 }
 
+/// Facing for the triangles `outward` could not orient, carried from the triangles
+/// around them that it could, up to `FACING_RINGS` away: across a shared edge, two
+/// triangles wound alike run along it in opposite directions. In a tight concave
+/// fold the probes of the triangles at its foot land beside the other wall, so
+/// without this the fold would vanish or not depending on how the grid falls.
+fn carry_facing(tris: &[Triangle], surface: &Surface, mut normals: Vec<Vec3>) -> Vec<Vec3> {
+    let raw = |t: usize| -> Option<Vec3> {
+        let [a, b, c] = tris[t];
+        let (e1, e2) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
+        let n = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        (len > 0.0).then(|| n.map(|v| v / len))
+    };
+    // Whether each triangle faces out as wound (+1), against it (-1), or is not known.
+    let mut sign: Vec<i8> = (0..tris.len())
+        .map(|t| match raw(t) {
+            Some(n) if normals[t] != [0.0; 3] => {
+                if n[0] * normals[t][0] + n[1] * normals[t][1] + n[2] * normals[t][2] > 0.0 {
+                    1
+                } else {
+                    -1
+                }
+            }
+            _ => 0,
+        })
+        .collect();
+    let mut front: Vec<u32> = (0..tris.len() as u32)
+        .filter(|&t| {
+            sign[t as usize] != 0 && surface.across[t as usize].iter().any(|&o| sign[o as usize] == 0)
+        })
+        .collect();
+    for _ in 0..FACING_RINGS {
+        let mut next = Vec::new();
+        for &t in &front {
+            let c = surface.corners[t as usize];
+            for &o in &surface.across[t as usize] {
+                if sign[o as usize] != 0 {
+                    continue;
+                }
+                let Some(n) = raw(o as usize) else { continue };
+                let d = surface.corners[o as usize];
+                // The edge they share, as `t` runs along it, and whether `o` runs back.
+                let Some(k) = (0..3).find(|&k| d.contains(&c[k]) && d.contains(&c[(k + 1) % 3])) else {
+                    continue;
+                };
+                let (a, b) = (c[k], c[(k + 1) % 3]);
+                let back = (0..3).any(|j| d[j] == b && d[(j + 1) % 3] == a);
+                let s = if back { sign[t as usize] } else { -sign[t as usize] };
+                sign[o as usize] = s;
+                normals[o as usize] = n.map(|v| v * s as f32);
+                next.push(o);
+            }
+        }
+        next.sort_unstable();
+        front = next;
+    }
+    normals
+}
+
 /// Parts of the surface between its concave folds. The bend of each triangle is the
 /// mean, over its edges, of the angle to the triangle across divided by the distance
 /// between their centres: positive where the surface folds inwards. It is averaged
@@ -755,6 +821,7 @@ fn fold_parts(
     sensitivity: f32,
 ) -> (Vec<u32>, usize) {
     let normals: Vec<Vec3> = tris.par_iter().map(|t| outward(t, outside, grid)).collect();
+    let normals = carry_facing(tris, surface, normals);
     let centres: Vec<Vec3> = tris.iter().map(centre).collect();
     let dot = |a: Vec3, b: Vec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let gap = |a: Vec3, b: Vec3| [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
@@ -1375,6 +1442,19 @@ mod tests {
             s.labels[t]
         };
         assert_ne!(label(0.0), label(18.0));
+    }
+
+    #[test]
+    fn a_fold_splits_the_surface_however_the_grid_falls() {
+        // Stretched a little in height, the grid lies differently against the fold.
+        for scale in [0.97f32, 0.98, 0.99, 1.01, 1.02, 1.03] {
+            let mut m = peg();
+            for z in m.positions.iter_mut().skip(2).step_by(3) {
+                *z *= scale;
+            }
+            let s = segment(&m, 0.5, true, false);
+            assert_eq!(s.parts.len(), 2, "scale {scale}: {:?}", s.parts);
+        }
     }
 
     #[test]

@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Cavities of a model saved hollow by the app show again in the layer preview instead of looking solid.
+- Segment at creases no longer misses a sharp inner fold depending on how the model lies against the grid (it also failed the Windows tests of 0.7.0).
 
 ## [0.7.0] - 2026-12-19
 
